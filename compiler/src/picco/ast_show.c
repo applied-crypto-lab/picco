@@ -2614,6 +2614,19 @@ void ast_stmt_smc_show(aststmt tree) {
     fprintf(output, "\n");
 }
 
+// The body of if, else and do. One private statement becomes several lines of C++, so it needs braces
+static void ast_body_show(aststmt body, branchnode current) {
+    if (body->type != COMPOUND) {
+        fprintf(output, "{\n");
+        indent();
+    }
+    ast_stmt_show(body, current);
+    if (body->type != COMPOUND) {
+        indent();
+        fprintf(output, "}\n");
+    }
+}
+
 void ast_stmt_iteration_show(aststmt tree, branchnode current) {
     switch (tree->subtype) {
     case SFOR:
@@ -2667,7 +2680,7 @@ void ast_stmt_iteration_show(aststmt tree, branchnode current) {
         fprintf(output, "do\n");
         indlev++;
         indent();
-        ast_stmt_show(tree->body, current);
+        ast_body_show(tree->body, current);
         indlev--;
         indent();
         fprintf(output, "while (");
@@ -2699,7 +2712,7 @@ void ast_stmt_selection_show(aststmt tree, branchnode current) {
 
             indlev++;
             indent();
-            ast_stmt_show(tree->body, current);
+            ast_body_show(tree->body, current);
             indlev--;
 
             if (tree->u.selection.elsebody) {
@@ -2707,7 +2720,7 @@ void ast_stmt_selection_show(aststmt tree, branchnode current) {
                 fprintf(output, "else\n");
                 indlev++;
                 indent();
-                ast_stmt_show(tree->u.selection.elsebody, current);
+                ast_body_show(tree->u.selection.elsebody, current);
                 indlev--;
             }
         }
@@ -2859,7 +2872,7 @@ void ast_compute_type_of_assignment_var(aststmt tree, int *is_priv_int_appear, i
         ast_compute_type_of_assignment_var(tree->body, is_priv_int_appear, is_priv_float_appear);
         break;
     case EXPRESSION:
-        if (tree->u.expr->type == ASS) {
+        if (tree->u.expr->type == ASS || tree->u.expr->type == POSTOP || tree->u.expr->type == PREOP) {
             if (tree->u.expr->left->ftype == 0)
                 *is_priv_int_appear = 1;
             else
@@ -3118,6 +3131,11 @@ void ast_stmt_show(aststmt tree, branchnode current) {
             ltablelist_push(current->tablelist);
             indlev++;
             indent();
+            /* the body of the function is one statement: public int f(public int x) { return x * x; } */
+            if (declared == 0 && enterfunc == 1 && tree->body->type != STATEMENTLIST) {
+                ast_temporary_variable_declaration();
+                declared = 1;
+            }
             ast_stmt_show(tree->body, current); /* Ends in \n */
             indlev--;
             if (is_return_void || (if_branchnode_height(current) != 0 || ltablelist_length(current->tablelist) > 1)) {
