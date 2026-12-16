@@ -1524,13 +1524,19 @@ void ss_batch(int *a, T **b, T ***result, int alen, int blen, int resultlen, int
 template <typename T>
 void ss_batch(T **a, int *b, T ***result, int alen, int blen, int resultlen, int adim, int bdim, int resultdim, T *out_cond, T **priv_cond, int counter, int *index_array, int size, std::string op, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
     uint numShares = ss->getNumShares();
+    std::string op_trimmed = op;
+    op_trimmed.erase(std::remove(op_trimmed.begin(), op_trimmed.end(), ' '), op_trimmed.end());
+    bool is_raw = (op_trimmed == ">>" || op_trimmed == "<<" || op_trimmed == "/");
     T **b_tmp = (T **)malloc(sizeof(T *) * size);
     for (int i = 0; i < size; i++) {
         b_tmp[i] = (T *)malloc(sizeof(T) * numShares);
         memset(b_tmp[i], 0, sizeof(T) * numShares);
-        ss->sparsify_public(b_tmp[i], b[i]);
+        if (is_raw)
+            b_tmp[i][0] = (T)b[i];
+        else
+            ss->sparsify_public(b_tmp[i], b[i]);
     }
-    op = (op == "/") ? "/P" : op;
+    if (op_trimmed == "/") op = "/P";
     ss_batch(a, b_tmp, result, alen, blen, resultlen, adim, bdim, resultdim, out_cond, priv_cond, counter, index_array, size, op, type, threadID, net, ss);
     ss_batch_free_operator(&b_tmp, size);
 }
