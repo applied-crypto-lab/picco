@@ -779,20 +779,11 @@ static void ast_batch_compute_level(aststmt body, int *batch_index, int *stateme
     control_sequence_push(level, batch_stack);
     if (batch_level_cond[level] > 0) {
         indent();
-        fprintf(output, "priv_int* _picco_batch_array%d = (priv_int*)malloc(sizeof(priv_int) * _picco_batch_counter%d);\n", cond, level);
-        indent();
-        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++) {\n", level);
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", level);
         indlev++;
-        indent();
-        if (technique_var == SHAMIR_SS)
-            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i]);\n", cond);
-        else if (technique_var == REPLICATED_SS)
-            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i], __s->getNumShares());\n", cond);
         indent();
         fprintf(output, "__s->smc_set(_picco_batch_array%d[_picco_batch_cond_index%d[_picco_i]], _picco_batch_array%d[_picco_i], 1, 1, \"int\", -1);\n", private_selection_stack->head->index, level, cond);
         indlev--;
-        indent();
-        fprintf(output, "}\n");
         control_sequence_push(cond, private_selection_stack);
         private_selection_stack->head->batch_index = level;
         node = if_branchnode_insert(current, NULL, 0, cond, -1, 0, 0);
@@ -1797,8 +1788,20 @@ void ast_batch_allocate_counter(int levels) {
     int size = 0;
     for (int level = 1; level <= levels; level++) {
         if (batch_level_cond[level] == 0) continue;
+        int cond = level_cond_array(level);
         indent();
         fprintf(output, "int* _picco_batch_cond_index%d = (int*)malloc(sizeof(int) * _picco_batch_counter%d);\n", level, level);
+        indent();
+        fprintf(output, "priv_int* _picco_batch_array%d = (priv_int*)malloc(sizeof(priv_int) * _picco_batch_counter%d);\n", cond, level);
+        indent();
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", level);
+        indlev++;
+        indent();
+        if (technique_var == SHAMIR_SS)
+            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i]);\n", cond);
+        else if (technique_var == REPLICATED_SS)
+            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i], __s->getNumShares());\n", cond);
+        indlev--;
     }
     while (tmp != NULL) {
         indent();
@@ -1908,10 +1911,10 @@ void ast_batch_clear_counter(int private_selection_index, int narray_element_ind
 
 void ast_batch_declare_counter(aststmt tree, char *name, int batch_index, branchnode current) {
     // declare the counter variables.
-    // Skip _picco_ind for levels that have no direct statements (dead code).
+    // Skip levels that have no direct statements (dead code).
     char *buf = (char *)malloc(sizeof(char) * buffer_size);
     for (ind = 1; ind <= batch_index; ind++) {
-        if (!batch_level_has_stmts[ind] && strncmp(name, "_picco_ind", 10) == 0) continue;
+        if (!batch_level_has_stmts[ind]) continue;
         sprintf(buf, "%s%d", name, ind);
         astspec qualifier = Declspec(SPEC_public, 0);
         astspec specifier = Declspec(SPEC_int, 0);
@@ -1929,23 +1932,25 @@ void ast_batch_declare_counter(aststmt tree, char *name, int batch_index, branch
     free(buf);
 }
 void ast_batch_print_counter(aststmt tree, branchnode current, int *batch_index) {
-    char *buf = (char *)malloc(sizeof(char) * buffer_size);
     (*batch_index)++;
     fprintf(output, "{\n");
     indlev++;
-    indent();
-    sprintf(buf, "_picco_batch_counter%d", *batch_index);
-    astexpr e = PreOperator(Identifier(Symbol(buf)), UOP_inc);
-    e->flag = PUB;
-    aststmt s = Expression(e);
-    ast_stmt_show(s, current);
+    if (batch_level_has_stmts[*batch_index]) {
+        char *buf = (char *)malloc(sizeof(char) * buffer_size);
+        indent();
+        sprintf(buf, "_picco_batch_counter%d", *batch_index);
+        astexpr e = PreOperator(Identifier(Symbol(buf)), UOP_inc);
+        e->flag = PUB;
+        aststmt s = Expression(e);
+        ast_stmt_show(s, current);
+        ast_stmt_free(s);
+        free(buf);
+    }
     ast_batch_compute_counter(tree, batch_index, current);
-    ast_stmt_free(s);
     indlev--;
     indent();
     fprintf(output, "}\n");
     indlev--;
-    free(buf);
 }
 
 void ast_batch_compute_counter(aststmt tree, int *batch_index, branchnode current) {
