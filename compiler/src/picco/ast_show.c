@@ -1325,6 +1325,11 @@ void ast_batch_print_stmt(aststmt tree, int batch_index, int statement_index, in
             sprintf(name, "_picco_private_indexed_outputarray%d", privindex);
             astexpr e = String(name);
             ast_expr_print(assignop, e);
+            // the dot product in Shamir needs the size of the result
+            if (tree->u.expr->right->type == BOP && tree->u.expr->right->opid == BOP_dot) {
+                str_truncate(assigndim);
+                str_printf(assigndim, "_picco_batch_counter%d", batch_index);
+            }
         } else {
             ast_batch_print_stmt_operator(assignop, batch_index, private_index, tree->u.expr->left);
             ast_batch_print_stmt_dimension(assigndim, tree->u.expr->left);
