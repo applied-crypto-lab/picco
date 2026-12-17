@@ -3237,8 +3237,8 @@ void ast_stmt_show(aststmt tree, branchnode current) {
                 }
                 ast_expr_show(tree->u.expr);
                 fprintf(output, ";\n");
-                // Clear the tmp arrays before closing the brackets
-                if (immresulttype == 1) {
+                // Clear the tmp arrays before closing the brackets. A plain copy B = A; has none
+                if (immresulttype == 1 && tmp_arr_not_defined) {
                     int dim = 1; // Alter if wanted to add supprt for 2D arrays 
                     if (tree->u.expr->ftype == 1) { // Float 
                         ast_array_float_tmp_clear_show(tree->u.expr, dim, clear_tmp_array_index);
@@ -4637,14 +4637,6 @@ void ast_expr_show(astexpr tree) {
         }
         break;
     case ASS:
-        // This call is used for the new cast op
-        if ((tree->left->flag == PRI && tree->right->flag == PRI) && (tmp_index < 1 || tmp_float_index < 1)) {
-            fprintf(output, "\n");
-            tmp_index = 1;
-            tmp_float_index = 1;
-            ast_tmp_decl_show("_picco_", 1, tmp_index);
-            ast_float_tmp_decl_show("_picco_f", 1, tmp_float_index);
-        }
         /* for simple pri to pri assignment */
         if (tree->left->flag == PRI && tree->right->flag == PRI) {
             if (tree->right->index == 0) {

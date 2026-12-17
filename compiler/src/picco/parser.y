@@ -76,6 +76,7 @@ void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
 void 	compute_modulus_for_private_index(astexpr);
 int     compare_specs(astspec, int);
+static void need_tmp(int);
 astdecl fix_known_typename(astspec s);
 void    store_struct_information(struct_node_stack, astspec);
 
@@ -96,6 +97,7 @@ int     contain_priv_if_flag = 0;
 int     cond_index = 0; 
 int     num_index = 0;
 int 	num_float_index = 0; 
+int 	is_float_appear = 0;
 int     func_return_flag = 0;
 int     default_var_size = 32;/* Default var size - 32 bits */
 int     is_priv_int_ptr_appear = 0;
@@ -706,7 +708,7 @@ cast_expression:
         if($2->spec->subtype == SPEC_int || ($2->spec->subtype == SPEC_Rlist && $2->spec->u.next != NULL && $2->spec->u.next->subtype == SPEC_int))
             $$->ftype = 0;
         if($2->spec->subtype == SPEC_float || ($2->spec->subtype == SPEC_Rlist && $2->spec->u.next != NULL && $2->spec->u.next->subtype == SPEC_float))
-            $$->ftype = 1;
+            $$->ftype = is_float_appear = 1;
         $$->flag = $5->flag;
 
         if($2->spec->subtype == SPEC_int && ($2->spec->body == NULL || $2->spec->body->subtype != SPEC_private))
@@ -1121,6 +1123,8 @@ assignment_expression:
 
       //do security check here
       security_check_for_assignment($1, $3);
+      if($1->flag == PRI && $3->flag == PRI)
+          need_tmp($1->ftype == 1 || $3->ftype == 1);
       $$ = Assignment($1, $2, $3);
       $$->ftype = $1->ftype; 
       set_security_flag_expr($$, $1, NULL, -1);
@@ -1312,6 +1316,8 @@ init_declarator:
     initializer
     {
       // This is where DINIT or variables in a program that are either init in one line or not gets handles
+      if($4->flag == PRI)
+          need_tmp($4->ftype == 1);
       $$ = InitDecl($1, $4);
     }
 ;
@@ -2397,6 +2403,7 @@ normal_function_definition:
       tmp_index = 1;
       num_index = 0;
       num_float_index = 0; 
+      is_float_appear = 0;
       cond_index = 0;
       contain_priv_if_flag = 0;
         
@@ -2425,7 +2432,7 @@ normal_function_definition:
        }
       else
            $$->num_tmp = num_index;
-      $$->num_float_tmp = num_float_index; 
+      $$->num_float_tmp = is_float_appear ? num_float_index : 0; 
       $$->contain_priv_if_flag = contain_priv_if_flag;
 
       if(is_priv_int_ptr_appear == 1)
@@ -2506,6 +2513,7 @@ normal_function_definition:
       tmp_float_index = 1; 
       num_index = 0;
       num_float_index = 0; 
+      is_float_appear = 0;
       cond_index = 0;
       contain_priv_if_flag = 0;
       if (isTypedef || $1->decl->type != DFUNC)
@@ -2532,7 +2540,7 @@ normal_function_definition:
       }
       else
           $$->num_tmp = num_index;
-      $$->num_float_tmp = num_float_index; 
+      $$->num_float_tmp = is_float_appear ? num_float_index : 0; 
       $$->contain_priv_if_flag = contain_priv_if_flag;
       
       if(is_priv_int_ptr_appear == 1)
@@ -3939,6 +3947,8 @@ void set_identifier_attributes(symbol id, astexpr expr, int is_su_field)
         id->isptr = 0;
       id->struct_type = s; // store the type of struct here.    
       expr->ftype = id->type; 
+      if(expr->ftype == 1)
+        is_float_appear = 1;
       if(id->isptr > 0)
         expr->isptr = id->isptr;
 }
@@ -4652,6 +4662,14 @@ int compare_specs(astspec spec, int flag){
     return 1 - (set_security_flag_spec(spec) == flag);
 }
     
+// x = y has no operation, but it can use the first temp
+static void need_tmp(int is_float){
+    if(num_index < 1)
+        num_index = 1;
+    if(is_float && num_float_index < 1)
+        num_float_index = 1;
+}
+
 void increase_index(astexpr e){
     if((e->u.sym == NULL || e->type == CASTEXPR) && e->flag == PRI){
         if(e->ftype == 0)
