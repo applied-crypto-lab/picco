@@ -620,7 +620,7 @@ static int is_assignment(aststmt tree) {
 
 /* The batch code has nothing for other statements and would leave them out */
 static void not_in_batch(aststmt tree) {
-    exit_error(1, "(%s, line %d)\n\tOnly assignments to array elements, if and for (;;) [ ] can be used in a batch loop.\n", tree->file->name, tree->l);
+    exit_error(1, "(%s, line %d)\n\tOnly assignments to array elements, if and for can be used in a batch loop.\n", tree->file->name, tree->l);
 }
 
 /* Walk the batch body and decompose multi-op expressions.
@@ -700,6 +700,83 @@ static void preprocess_batch_multi_op(aststmt tree) {
     default:
         not_in_batch(tree);
     }
+}
+
+/* --- Normal loops inside a batch loop ---
+ * All positions do each turn together, so the normal loop goes around the batch loop:
+ *   for (i..) [ A; for (k..) { B; } C; ]   ->   for (i..) [ A; ]  for (k..) { for (i..) [ B; ] }  for (i..) [ C; ]
+ * An if around the normal loop goes inside, and its condition is computed in every turn. */
+static int has_normal_loop(aststmt tree) {
+    if (!tree) return 0;
+    if (tree->type == ITERATION) return 1;
+    if (tree->type == STATEMENTLIST && has_normal_loop(tree->u.next)) return 1;
+    if (tree->type == SELECTION && has_normal_loop(tree->u.selection.elsebody)) return 1;
+    return has_normal_loop(tree->body);
+}
+
+static int uses_var(astexpr e, symbol var) {
+    if (!e || e->type == CONSTVAL || e->type == STRING) return 0;
+    if (e->type == IDENT) return e->u.sym == var;
+    return uses_var(e->left, var) || uses_var(e->right, var);
+}
+
+static void remember_assigned_arrays(aststmt tree) {
+    if (!tree) return;
+    if (tree->type == STATEMENTLIST) remember_assigned_arrays(tree->u.next);
+    if (tree->type == SELECTION) remember_assigned_arrays(tree->u.selection.elsebody);
+    if (is_assignment(tree)) remember_assigned_array(tree->u.expr->left);
+    remember_assigned_arrays(tree->body);
+}
+
+/* The batch code changes the condition of an if, so each part needs its own copy */
+static astexpr copy_expr(astexpr e) {
+    if (!e) return NULL;
+    astexpr copy = Astexpr(e->type, NULL, NULL);
+    *copy = *e;
+    if (e->type != IDENT && e->type != CONSTVAL && e->type != STRING) {
+        copy->left = copy_expr(e->left);
+        copy->right = copy_expr(e->right);
+    }
+    return copy;
+}
+
+static aststmt move_loops_out(aststmt tree);
+
+/* body is in around, which is a batch loop or a branch of an if: move around into the normal loops of body */
+static aststmt put_in_loops(aststmt around, int is_else, aststmt body) {
+    if (!body) return NULL;
+    if (!has_normal_loop(body)) {
+        if (around->type == BATCH)
+            return Batch(around->u.iteration.init, around->u.iteration.cond, around->u.iteration.incr, body);
+        return If(copy_expr(around->u.selection.cond), is_else ? Compound(NULL) : body, is_else ? body : NULL);
+    }
+    switch (body->type) {
+    case COMPOUND:
+        return put_in_loops(around, is_else, body->body);
+    case STATEMENTLIST:
+        return BlockList(put_in_loops(around, is_else, body->u.next), put_in_loops(around, is_else, body->body));
+    case ITERATION: {
+        aststmt init = body->u.iteration.init;
+        symbol var = around->type == BATCH ? loop_var(around) : NULL;
+        if (body->subtype != SFOR || (init && init->type != EXPRESSION)) not_in_batch(body);
+        if (var && (uses_var(init ? init->u.expr : NULL, var) || uses_var(body->u.iteration.cond, var) || uses_var(body->u.iteration.incr, var)))
+            exit_error(1, "(%s, line %d)\n\tThe number of turns of a normal loop cannot depend on the batch loop around it.\n", body->file->name, body->l);
+        return For(init, body->u.iteration.cond, body->u.iteration.incr, Compound(put_in_loops(around, is_else, body->body)));
+    }
+    default:
+        return put_in_loops(around, is_else, move_loops_out(body));
+    }
+}
+
+/* tree is a batch loop or an if with a normal loop inside */
+static aststmt move_loops_out(aststmt tree) {
+    if (tree->type != SELECTION) return put_in_loops(tree, 0, tree->body);
+    assigned_count = 0;
+    remember_assigned_arrays(tree);
+    if (uses_assigned_array(tree->u.selection.cond))
+        exit_error(1, "(%s, line %d)\n\tA normal loop in a batch loop cannot be inside an if whose condition it changes.\n", tree->file->name, tree->l);
+    aststmt body = put_in_loops(tree, 0, tree->body), elsebody = put_in_loops(tree, 1, tree->u.selection.elsebody);
+    return body && elsebody ? BlockList(body, elsebody) : body ? body : elsebody;
 }
 
 void ast_stmt_batch_show(aststmt tree, branchnode current) {
@@ -3290,6 +3367,10 @@ void ast_stmt_show(aststmt tree, branchnode current) {
         ast_stmt_smc_show(tree);
         break;
     case BATCH:
+        if (has_normal_loop(tree)) {
+            ast_stmt_show(Compound(move_loops_out(tree)), current);
+            break;
+        }
         global_batch_flag++;
         // Both one line or multiple line batch statements uses this to get generated inside {}
         ast_stmt_batch_show(tree, current);
