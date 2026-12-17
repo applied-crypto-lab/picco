@@ -1321,7 +1321,7 @@ void ss_batch_BOP_float_arithmetic(T ***result, T ***a, T ***b, int resultlen_si
         ss_sub(a, b, alen_sig, alen_exp, blen_sig, blen_exp, result, resultlen_sig, resultlen_exp, size, type, threadID, net, ss);
     } else if (op == "+") {
         ss_batch_fop_arithmetic(result, a, b, resultlen_sig, resultlen_exp, alen_sig, alen_exp, blen_sig, blen_exp, size, "+", threadID, net, ss);
-    } else if (op == "/") {
+    } else if (op == "/" || op == "/P") {
         ss_batch_fop_arithmetic(result, a, b, resultlen_sig, resultlen_exp, alen_sig, alen_exp, blen_sig, blen_exp, size, "/", threadID, net, ss);
     } else if (op == "=") {
         ss_set(a, result, alen_sig, alen_exp, resultlen_sig, resultlen_exp, size, type, threadID, net, ss);
