@@ -76,6 +76,7 @@ void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
 void 	compute_modulus_for_private_index(astexpr);
 void 	compute_modulus_for_initializers(astspec, astdecl);
+bool    is_float_literal(const char *);
 int     compare_specs(astspec, int);
 static void need_tmp(int);
 astdecl fix_known_typename(astspec s);
@@ -4086,14 +4087,14 @@ void set_bitlength_expr(astexpr e, astexpr e1, astexpr e2)
             // parse_error(-1, "Operands of the same type are expected (use casting or change the variable type).\n"); 
 
 		// }
-		if(e1->ftype == 0) 
+		if(e1->ftype == 0 && e2->ftype == 0) 
 		{
 			if(e1->size >= e2->size) // set the size of e to be the maximum of the sizes of e1 and e2.
 				e->size = e1->size; 
 			else
 				e->size = e2->size; 
 		}
-		else if(e1->ftype == 1)
+		else
 		{
 			if(e1->size >= e2->size) // set the size of e to be the maximum of the sizes of e1 and e2.
 				e->size = e1->size; 
@@ -4171,9 +4172,9 @@ static int promote_int_const_to_float(astexpr a, astexpr b) {
     if (a->ftype != 0) return 0;
     if (b->ftype != 1) return 0;
     if (a->flag != PUB) return 0;
-    /* Convert a's literal string by appending ".0" so is_float_literal() treats it as float. */
-    if (a->u.str && strchr(a->u.str, '.') == NULL &&
-        strchr(a->u.str, 'e') == NULL && strchr(a->u.str, 'E') == NULL) {
+    /* Convert a's literal string by appending ".0" so is_float_literal() treats it as float.
+     * Next to a public float C does this itself, and 10.0 would make u * 10 a double. */
+    if (b->flag == PRI && a->u.str && !is_float_literal(a->u.str)) {
         size_t __n = strlen(a->u.str);
         char *__new = (char *)malloc(__n + 4);
         snprintf(__new, __n + 4, "%s.0", a->u.str);
@@ -4189,6 +4190,8 @@ static int promote_int_const_to_float(astexpr a, astexpr b) {
 void set_security_flag_expr(astexpr e, astexpr e1, astexpr e2, int opid){
     //BOP
     if(e2 != NULL && e1 != NULL){
+        if (e1->flag != e2->flag && (e1->flag == PRI ? e1 : e2)->ftype == 1 && (opid == BOP_add || opid == BOP_sub || opid == BOP_mul || opid == BOP_div))
+            e->ftype = 1; // x * n is a float like n * x
         /* C-style int->float promotion for const-int vs float: keep BOP operands homogeneous.
          * Only re-sync e->ftype when we actually promoted — pre-existing float-float BOPs
          * (including comparisons whose result is int) must not be touched. */
@@ -4833,6 +4836,14 @@ void compute_modulus_for_BOP(astexpr e1, astexpr e2, int opid){
             e2->ftype = 1; // float
         else
             e2->ftype = 0; // int
+    }
+
+    // a public int next to a private float becomes a float of the same size
+    if (e1->arraytype == 0 || e2->arraytype == 0) {
+        if (e1->flag == PUB && e1->ftype == 0 && e2->flag == PRI && e2->ftype == 1)
+            e1 = e2;
+        else if (e2->flag == PUB && e2->ftype == 0 && e1->flag == PRI && e1->ftype == 1)
+            e2 = e1;
     }
 
 	if(e1->ftype == 0 && e2->ftype == 0){ // integer computation

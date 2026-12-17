@@ -2277,7 +2277,15 @@ int is_private_indexed(astexpr tree) {
         return 0;
 }
 
+/* i in F[i] + i: the batch operations on floats take public floats */
+static void use_as_float(astexpr operand, astexpr element) {
+    if (operand->flag == PUB && is_private_element(element) && element->ftype == 1)
+        operand->ftype = 1;
+}
+
 void ast_batch_declare_array_for_narrayelement_BOP(astexpr tree, int batch_index, int *narray_element_index, int *private_index) {
+    use_as_float(tree->left, tree->right);
+    use_as_float(tree->right, tree->left);
 
     if ((tree->left->type == ARRAYIDX && tree->left->flag == PRI) && (tree->right->type == ARRAYIDX && tree->right->flag == PRI)) {
         if (is_private_indexed(tree->left)) {
