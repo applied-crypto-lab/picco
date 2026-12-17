@@ -278,10 +278,31 @@ static int has_private_operand(astexpr tree) {
     return has_private_operand(tree->left) || has_private_operand(tree->right);
 }
 
+/* i in for (i = 0; ..) */
+static symbol loop_var(aststmt loop) {
+    aststmt init = loop->u.iteration.init;
+    astexpr e = init && init->type == EXPRESSION ? init->u.expr : NULL;
+    return e && e->type == ASS && e->left->type == IDENT ? e->left->u.sym : NULL;
+}
+
+/* Loop variables of the batch loops, by level */
+static symbol batch_vars[MAX_BATCH_LEVELS];
+
+/* 1 if a public value is the same for all positions of the batch loop */
+static int is_same_for_all(astexpr e) {
+    if (!e || e->type == CONSTVAL) return 1;
+    if (e->type == IDENT) {
+        for (int level = 1; level <= decomp_level_count; level++)
+            if (batch_vars[level] == e->u.sym) return 0;
+        return 1;
+    }
+    return (e->type == UOP || e->type == BOP) && is_same_for_all(e->left) && is_same_for_all(e->right);
+}
+
 /* Operations that smc_batch has. The others (&&, ||, &, |, ^, %) stay in the expression
  * and are computed one by one in the index loop. */
-static int is_batch_op(int opid) {
-    switch (opid) {
+static int is_batch_op(astexpr e) {
+    switch (e->opid) {
     case BOP_add:
     case BOP_sub:
     case BOP_mul:
@@ -293,9 +314,11 @@ static int is_batch_op(int opid) {
     case BOP_leq:
     case BOP_geq:
     case BOP_shl:
-    case BOP_shr:
     case BOP_dot:
         return 1;
+    case BOP_shr:
+        /* In Shamir a batch shifts all values by the same public amount */
+        return technique_var != SHAMIR_SS || e->right->flag == PRI || is_same_for_all(e->right);
     default:
         return 0;
     }
@@ -496,7 +519,7 @@ static void decompose_bop_recursive(aststmt *stmt_list, astexpr expr) {
         decompose_private_index(stmt_list, expr);
         return;
     }
-    if (expr->type != BOP || !is_batch_op(expr->opid)) return;
+    if (expr->type != BOP || !is_batch_op(expr)) return;
     /* Skip public BOPs, they need no batch */
     if (!has_private_operand(expr)) return;
 
@@ -521,7 +544,7 @@ static void decompose_assignment(aststmt *stmt_list, astexpr tree) {
         rhs = rhs->left;
     }
     /* a[i] & b[i] has no batch version. In parentheses it is computed in the index loop */
-    if (rhs->type == BOP && !is_batch_op(rhs->opid) && has_private_operand(rhs))
+    if (rhs->type == BOP && !is_batch_op(rhs) && has_private_operand(rhs))
         rhs = in_parens(rhs);
     tree->right = rhs;
     /* R[i] = F[i] with a float F is the same as R[i] = (private int)F[i] */
@@ -538,7 +561,7 @@ static void decompose_assignment(aststmt *stmt_list, astexpr tree) {
     }
     /* In C++ a 2-D array of ints has the type of a 1-D array of floats, so U[i][j] = F[i] > 1.0 needs a temp */
     int int_table = tree->left->ftype == 0 && tree->left->left->type == ARRAYIDX && !is_private_indexed(tree->left);
-    if (rhs->type == BOP && is_batch_op(rhs->opid) && has_private_operand(rhs)) {
+    if (rhs->type == BOP && is_batch_op(rhs) && has_private_operand(rhs)) {
         if (tree->opid != ASS_eq || (int_table && (rhs->left->ftype == 1 || rhs->right->ftype == 1)))
             decompose_bop_recursive(stmt_list, rhs);
         else
@@ -591,6 +614,7 @@ static void preprocess_batch_multi_op(aststmt tree) {
     case BATCH: {
         int outer_level = decomp_level;
         decomp_level = next_decomp_level();
+        batch_vars[decomp_level] = loop_var(tree);
         preprocess_batch_multi_op(tree->body);
         decomp_level = outer_level;
         break;
@@ -604,10 +628,10 @@ static void preprocess_batch_multi_op(aststmt tree) {
             /* The operations inside the condition are done before it */
             astexpr cond = unwrap_paren(tree->u.selection.cond);
             /* a[i] && b[i] has no batch version. With + 0 it is computed in the index loop */
-            if (cond->type == BOP && !is_batch_op(cond->opid))
+            if (cond->type == BOP && !is_batch_op(cond))
                 cond = make_bop(BOP_add, in_parens(cond), make_constant("0", 0), cond);
             tree->u.selection.cond = cond;
-            if (cond->type == BOP && is_batch_op(cond->opid)) {
+            if (cond->type == BOP && is_batch_op(cond)) {
                 decompose_operands(&stmt_list, cond);
                 free_decomp_tmp(cond->left);
                 free_decomp_tmp(cond->right);
