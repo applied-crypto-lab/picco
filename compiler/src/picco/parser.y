@@ -75,6 +75,7 @@ void	compute_modulus_for_declaration(astspec);
 void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
 void 	compute_modulus_for_private_index(astexpr);
+void 	compute_modulus_for_initializers(astspec, astdecl);
 int     compare_specs(astspec, int);
 static void need_tmp(int);
 astdecl fix_known_typename(astspec s);
@@ -1123,6 +1124,9 @@ assignment_expression:
 
       //do security check here
       security_check_for_assignment($1, $3);
+      // int = float converts like a cast
+      if($2 == ASS_eq && $1->flag == PRI && $3->type != FUNCCALL)
+          compute_modulus_for_UOP($1, $3);
       if($1->flag == PRI && $3->flag == PRI)
           need_tmp($1->ftype == 1 || $3->ftype == 1);
       $$ = Assignment($1, $2, $3);
@@ -1207,6 +1211,7 @@ declaration:
       global_variables_c_restrict_flag = 0;
       if (checkDecls) add_declaration_links($1, $2, 0);
       	security_check_for_declaration($1, $2);
+      compute_modulus_for_initializers($1, $2);
       $$ = Declaration($1, $2);
       isTypedef = 0;
       set_pointer_flag($1, $2);
@@ -4958,6 +4963,23 @@ void compute_modulus_for_private_index(astexpr array){
     else if(technique_var == SHAMIR_SS)
         len = 32;
     modulus = fmax(modulus, len + (technique_var == SHAMIR_SS ? SECURITY_PARAMETER + nu : 0));
+}
+
+// private int b = a; with a float a converts like b = a
+void compute_modulus_for_initializers(astspec spec, astdecl decl){
+    if(decl->type == DLIST){
+        compute_modulus_for_initializers(spec, decl->u.next);
+        decl = decl->decl;
+    }
+    if(spec->type == SPECLIST && spec->body->subtype == SPEC_private)
+        spec = spec->u.next;
+    if(decl->type != DINIT || decl->u.expr->type == FUNCCALL || (spec->subtype != SPEC_int && spec->subtype != SPEC_float))
+        return;
+    astexpr target = Constant(strdup("0"));
+    target->ftype = spec->subtype == SPEC_float;
+    target->size = spec->size;
+    target->sizeexp = spec->sizeexp;
+    compute_modulus_for_UOP(target, decl->u.expr);
 }
 
 // Compute modulus for unary operations (type casts: FL2INT, FL2FL, INT2FL)

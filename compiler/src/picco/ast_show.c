@@ -7012,14 +7012,14 @@ void ast_priv_assignment_show(astexpr tree, int private_if_index) {
                     ast_assignment_prefix_show(tree); // call smc_set 
                     if (tree->left->ftype == 1) { // float 
                         if (is_init_decl == 1)
-                            str_printf(global_string, "(%s, _picco_ftmp%d, %d, %d, %d, %d, \"float\", %d)", str_string(leftop), new_tree_index_for_auto_cast, tree->left->size, tree->left->sizeexp, tree->left->size, tree->left->sizeexp, tree->left->thread_id);
+                            str_printf(global_string, "(_picco_ftmp%d, %s, %d, %d, %d, %d, \"float\", %d)", new_tree_index_for_auto_cast, str_string(leftop), tree->left->size, tree->left->sizeexp, tree->left->size, tree->left->sizeexp, tree->left->thread_id);
                         else 
-                            fprintf(output, "(%s, _picco_ftmp%d, %d, %d, %d, %d, \"float\", %d)", str_string(leftop), new_tree_index_for_auto_cast, tree->left->size, tree->left->sizeexp, tree->left->size, tree->left->sizeexp, tree->left->thread_id);
+                            fprintf(output, "(_picco_ftmp%d, %s, %d, %d, %d, %d, \"float\", %d)", new_tree_index_for_auto_cast, str_string(leftop), tree->left->size, tree->left->sizeexp, tree->left->size, tree->left->sizeexp, tree->left->thread_id);
                     } else { // int
                         if (is_init_decl == 1)
-                            str_printf(global_string, "(%s, _picco_tmp%d, %d, %d, \"int\", %d)", str_string(leftop), new_tree_index_for_auto_cast, tree->left->size, tree->left->size, tree->left->thread_id);
+                            str_printf(global_string, "(_picco_tmp%d, %s, %d, %d, \"int\", %d)", new_tree_index_for_auto_cast, str_string(leftop), tree->left->size, tree->left->size, tree->left->thread_id);
                         else 
-                            fprintf(output, "(%s, _picco_tmp%d, %d, %d, \"int\", %d)", str_string(leftop), new_tree_index_for_auto_cast, tree->left->size, tree->left->size, tree->left->thread_id);
+                            fprintf(output, "(_picco_tmp%d, %s, %d, %d, \"int\", %d)", new_tree_index_for_auto_cast, str_string(leftop), tree->left->size, tree->left->size, tree->left->thread_id);
                     }
                 } else if (tree->left->arraytype == 1 && tree->right->ftype != tree->left->ftype) {
                     // the new array auto casting version 
