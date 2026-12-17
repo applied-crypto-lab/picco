@@ -496,7 +496,31 @@ static void check_operand(astexpr e) {
         exit_error(1, "(%s, line %d)\n\tA private value that was computed by a previous line of the same batch loop is used in an operation that has no batch version. Put this line in a separate loop.\n", e->file->name, e->l);
 }
 
+/* For @ smc_batch takes rows of 2-D arrays, so a whole array B is given as row 0 of &B */
+static astexpr array_as_row(astexpr e) {
+    e = unwrap_paren(e);
+    if (e->type == ARRAYIDX) return e;
+    str name = Str("&");
+    ast_expr_print(name, e);
+    astexpr table = Identifier(Symbol(str_string(name)));
+    table->flag = e->flag;
+    astexpr row = ArrayIndex(table, make_constant("0", 0));
+    row->flag = e->flag;
+    row->ftype = e->ftype;
+    row->size = e->size;
+    row->sizeexp = e->sizeexp;
+    row->arraytype = e->arraytype;
+    row->arraysize = e->arraysize;
+    row->thread_id = e->thread_id;
+    str_free(name);
+    return row;
+}
+
 static void decompose_operands(aststmt *stmt_list, astexpr expr) {
+    if (expr->opid == BOP_dot) {
+        expr->left = array_as_row(expr->left);
+        expr->right = array_as_row(expr->right);
+    }
     decompose_bop_recursive(stmt_list, expr->left);
     decompose_bop_recursive(stmt_list, expr->right);
     check_operand(expr->left);
