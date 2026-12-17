@@ -101,7 +101,7 @@ void ast_compute_var_size(astexpr, char *);
 void ast_batch_iter_tree(aststmt, int *, int *, int *);
 void ast_batch_declare_counter(aststmt, char *, int, branchnode);
 void ast_batch_compute_counter(aststmt, int *, branchnode);
-void ast_batch_allocate_counter();
+void ast_batch_allocate_counter(int);
 void ast_batch_declare_array_for_narrayelement(aststmt, int *, int *, int *);
 void ast_batch_allocate_array_for_narrayelement(astexpr, int, int);
 void ast_batch_allocate_array_for_private_indexed_element(astexpr, int, int);

@@ -74,6 +74,7 @@ void    get_arraysize(astexpr, str);
 void	compute_modulus_for_declaration(astspec); 
 void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
+void 	compute_modulus_for_private_index(astexpr);
 int     compare_specs(astspec, int);
 astdecl fix_known_typename(astspec s);
 void    store_struct_information(struct_node_stack, astspec);
@@ -479,55 +480,8 @@ postfix_expression:
 		is_priv_int_index_appear = 1;
       if($3->flag == PRI && $1->ftype == 1)
 		is_priv_float_index_appear = 1;
-      /* Private indexing needs a wider modulus for correctness. The Shamir lookup protocol
-       * masks the revealed value with a (SECURITY_PARAMETER + logm)-bit random shifted by
-       * 2^logm, where m is the array dimension being indexed. If p < 2^(SECURITY_PARAMETER + logm),
-       * the mask wraps mod p and the low logm bits of the revealed value get corrupted.
-       * Try to determine logm from the declared array size; fall back to the private index's
-       * bit width (which upper-bounds the addressable range). */
-      if($3->flag == PRI) {
-        int logm = 0;
-        /* Walk down to the IDENT (leftmost) to find the symbol of the base array. */
-        astexpr __base = $1;
-        while (__base && __base->type == ARRAYIDX) __base = __base->left;
-        if (__base && __base->type == IDENT) {
-          stentry __e = symtab_get(stab, __base->u.sym, IDNAME);
-          if (__e && __e->decl) {
-            /* For A[i][priv_idx] the inner dim governs logm; for A[priv_idx] the outer dim.
-             * Walk the declarator chain, collecting the innermost DARRAY's size expr. */
-            astdecl __d = __e->decl->decl;
-            astdecl __last_darray = NULL;
-            while (__d) {
-              if (__d->type == DARRAY) __last_darray = __d;
-              __d = __d->decl;
-            }
-            if (__last_darray && __last_darray->u.expr) {
-              astexpr __sz = __last_darray->u.expr;
-              long __n = 0;
-              if (__sz->type == CONSTVAL && __sz->u.str) __n = atol(__sz->u.str);
-              else if (__sz->type == IDENT && __sz->u.sym) {
-                /* Size is a public-int symbol (e.g. public int K=5; A[K]).
-                 * The init_declarator rule stored the literal value on ival. */
-                stentry __sze = symtab_get(stab, __sz->u.sym, IDNAME);
-                if (__sze && __sze->ival > 0) __n = __sze->ival;
-              }
-              if (__n > 0) {
-                /* logm = ceil(log2(n)) */
-                long __v = __n - 1;
-                while (__v > 0) { logm++; __v >>= 1; }
-              }
-            }
-          }
-        }
-        /* Fallback when the size can't be resolved statically: cap at the index's own bit width. */
-        if (logm == 0) {
-          int __iw = ($3->size > 0) ? $3->size : 32;
-          logm = (__iw < 32) ? __iw : 32;
-        }
-        /* +2 extra margin: empirically the shamir protocol needs p > 2^(SECURITY_PARAMETER+logm+2)
-         * (the extra bits cover poly-evaluation summation in PRandInt plus a safety margin). */
-        modulus = fmax(modulus, SECURITY_PARAMETER + logm + 2);
-      }
+      if($3->flag == PRI)
+        compute_modulus_for_private_index($1);
     }
   /* The following 2 rules were added so that calling undeclared functions
    * does not result in "unknown identifier" messages (it was matched by
@@ -1359,18 +1313,6 @@ init_declarator:
     {
       // This is where DINIT or variables in a program that are either init in one line or not gets handles
       $$ = InitDecl($1, $4);
-      /* Record public-int compile-time constants on the symbol's ival so later code
-       * (e.g. private-index modulus sizing) can look up dimensions like A[K]. */
-      if (checkDecls && $4 && $4->type == CONSTVAL && $4->u.str) {
-        astdecl __sid = decl_getidentifier($1);
-        if (__sid && __sid->u.id) {
-          stentry __se = symtab_get(stab, __sid->u.id, IDNAME);
-          if (__se) {
-            long __v = atol($4->u.str);
-            if (__v > 0) __se->ival = (int)__v;
-          }
-        }
-      }
     }
 ;
 
@@ -4271,7 +4213,8 @@ void set_security_flag_expr(astexpr e, astexpr e1, astexpr e2, int opid){
                         //    if (e2->arraysize->u.str) insert_variable(e2->arraysize->u.str, e2->arraysize->u.str);
                         //}
 
-                        if (e1 && e1->arraysize && e1->arraysize->u.str && e2 && e2->arraysize && e2->arraysize->u.str && atoi(e1->arraysize->u.str) && atoi(e2->arraysize->u.str)) {
+                        // only for whole arrays: A[i] + B[j] is fine for any two sizes
+                        if (e1->arraytype == 1 && e2->arraytype == 1 && e1->arraysize->u.str && e2->arraysize->u.str && atoi(e1->arraysize->u.str) && atoi(e2->arraysize->u.str)) {
                             if (atoi(e1->arraysize->u.str) != atoi(e2->arraysize->u.str))
                                 parse_error(-1, "Array sizes in expression do not match.\n");
                         }
@@ -4522,6 +4465,11 @@ void set_size_symbol(astexpr e1, astexpr e2, astexpr e3){
              * Emit a clear error instead. */
             if (decl->decl == NULL || decl->decl->type != DARRAY ||
                 decl->decl->decl == NULL || decl->decl->decl->type != DARRAY) {
+                // public int* q[3]: the second index of q[i][j] belongs to the pointer
+                if (decl->spec != NULL) {
+                    e1->arraysize = NULL;
+                    return;
+                }
                 parse_error(-1, "'%s' was declared as a 1-dimensional array but is indexed with 2 dimensions.\n", e->u.sym->name);
             }
             //e1->arraysize = decl->decl->u.expr;
@@ -4966,6 +4914,32 @@ void compute_modulus_for_BOP(astexpr e1, astexpr e2, int opid){
         parse_error(-1, "Operands of the same type are expected (use casting or change the variable type).\n");
         exit(0);
     }
+}
+
+// Compute modulus for an array element at a private position
+// The position needs ceil(log2(number of elements)) bits. Shamir opens it under a mask that is
+// SECURITY_PARAMETER + nu bits longer. A size that is not a number here can be anything at runtime,
+// so Shamir takes 32 bits for it.
+void compute_modulus_for_private_index(astexpr array){
+    while(array->type == ARRAYIDX)
+        array = array->left;
+    stentry e = (array->type == IDENT) ? symtab_get(stab, array->u.sym, IDNAME) : NULL;
+    long elements = 1;
+    int dims = 0, len = 1;
+    for(astdecl d = (e && e->decl) ? e->decl->decl : NULL; d; d = d->decl){
+        if(d->type != DARRAY)
+            continue;
+        astexpr size = d->u.expr;
+        long n = (size && size->type == CONSTVAL && size->u.str) ? atol(size->u.str) : 0;
+        elements *= (n > 0) ? n : 0;
+        dims++;
+    }
+    if(dims > 0 && elements > 0)
+        while((1L << len) < elements)
+            len++;
+    else if(technique_var == SHAMIR_SS)
+        len = 32;
+    modulus = fmax(modulus, len + (technique_var == SHAMIR_SS ? SECURITY_PARAMETER + nu : 0));
 }
 
 // Compute modulus for unary operations (type casts: FL2INT, FL2FL, INT2FL)

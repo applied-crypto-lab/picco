@@ -46,7 +46,7 @@ void show_tuning_results() {
 void *smalloc(int size) {
     void *m;
 
-    if ((m = (void *)malloc(size)) == NULL) {
+    if ((m = (void *)calloc(1, size)) == NULL) {
         fprintf(stderr, "[smalloc]: memory allocation failed\n");
         exit(1);
     }

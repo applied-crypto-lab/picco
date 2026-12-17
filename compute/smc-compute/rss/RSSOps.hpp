@@ -853,39 +853,65 @@ void ss_sub(T ***a, float *b, int alen_sig, int alen_exp, int blen_sig, int blen
     return;
 }
 
+// one-dimension private float singular write
 template <typename T>
 void ss_privindex_write(T *index, T ***array, int len_sig, int len_exp, float value, int dim, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    ss_privindex_write(&index, array, len_sig, len_exp, &value, dim, 1, out_cond, priv_cond, counter, type, threadID, net, ss);
 }
 
 template <typename T>
 void ss_privindex_write(T *index, T ***array, int len_sig, int len_exp, T **value, int dim, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    ss_privindex_write(&index, array, len_sig, len_exp, &value, dim, 1, out_cond, priv_cond, counter, type, threadID, net, ss);
 }
 
+// two-dimension private float singular write
 template <typename T>
 void ss_privindex_write(T *index, T ****array, int len_sig, int len_exp, float value, int dim1, int dim2, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    ss_privindex_write(&index, array, len_sig, len_exp, &value, dim1, dim2, 1, out_cond, priv_cond, counter, type, threadID, net, ss);
 }
 
 template <typename T>
 void ss_privindex_write(T *index, T ****array, int len_sig, int len_exp, T **value, int dim1, int dim2, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    ss_privindex_write(&index, array, len_sig, len_exp, &value, dim1, dim2, 1, out_cond, priv_cond, counter, type, threadID, net, ss);
 }
 
+// the flat arrays below hold pointers to the shares, so reads and writes use the original array
+// two-dimension private integer batch read
 template <typename T>
 void ss_privindex_read(T **indices, T ***array, T **results, int dim1, int dim2, int size, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T **array_tmp = (T **)malloc(sizeof(T *) * dim1 * dim2);
+    for (int i = 0; i < dim1; i++)
+        for (int j = 0; j < dim2; j++)
+            array_tmp[i * dim2 + j] = array[i][j];
+    doOperation_PrivIndex_Read(indices, array_tmp, results, dim1 * dim2, size, threadID, 0, net, ss);
+    free(array_tmp);
 }
 
+// one-dimension private float batch read
 template <typename T>
 void ss_privindex_read(T **indices, T ***array, T ***results, int dim, int size, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T **array_tmp = (T **)malloc(sizeof(T *) * 4 * dim);
+    T **result_tmp = (T **)malloc(sizeof(T *) * 4 * size);
+    for (int i = 0; i < dim; i++)
+        for (int j = 0; j < 4; j++)
+            array_tmp[4 * i + j] = array[i][j];
+    for (int i = 0; i < size; i++)
+        for (int j = 0; j < 4; j++)
+            result_tmp[4 * i + j] = results[i][j];
+    doOperation_PrivIndex_Read(indices, array_tmp, result_tmp, dim, size, threadID, 1, net, ss);
+    free(array_tmp);
+    free(result_tmp);
 }
 
+// two-dimension private float batch read
 template <typename T>
 void ss_privindex_read(T **indices, T ****array, T ***results, int dim1, int dim2, int size, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T ***array_tmp = (T ***)malloc(sizeof(T **) * dim1 * dim2);
+    for (int i = 0; i < dim1; i++)
+        for (int j = 0; j < dim2; j++)
+            array_tmp[i * dim2 + j] = array[i][j];
+    ss_privindex_read(indices, array_tmp, results, dim1 * dim2, size, type, threadID, net, ss);
+    free(array_tmp);
 }
 
 template <typename T> //
@@ -898,34 +924,58 @@ void ss_privindex_write(T **indices, T **array, int len_sig, int len_exp, T **va
     return;
 }
 
+// two-dimension private integer batch write
 template <typename T>
 void ss_privindex_write(T **indices, T ***array, int len_sig, int len_exp, int *values, int dim1, int dim2, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    doOperation_PrivIndex_Write_2d(indices, array, values, dim1, dim2, size, out_cond, priv_cond, counter, threadID, 0, net, ss);
 }
 
 template <typename T>
 void ss_privindex_write(T **indices, T ***array, int len_sig, int len_exp, T **values, int dim1, int dim2, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    doOperation_PrivIndex_Write_2d(indices, array, values, dim1, dim2, size, out_cond, priv_cond, counter, threadID, 0, net, ss);
 }
 
+// one-dimension private float batch write
 template <typename T>
 void ss_privindex_write(T **indices, T ***array, int len_sig, int len_exp, float *values, int dim, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T ***val;
+    ss_batch_convert_to_private_float(values, &val, len_sig, len_exp, size, ss);
+    ss_privindex_write(indices, array, len_sig, len_exp, val, dim, size, out_cond, priv_cond, counter, type, threadID, net, ss);
+    ss_batch_free_operator(&val, size);
 }
 
 template <typename T>
 void ss_privindex_write(T **indices, T ***array, int len_sig, int len_exp, T ***values, int dim, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T **array_tmp = (T **)malloc(sizeof(T *) * 4 * dim);
+    T **value_tmp = (T **)malloc(sizeof(T *) * 4 * size);
+    for (int i = 0; i < dim; i++)
+        for (int j = 0; j < 4; j++)
+            array_tmp[4 * i + j] = array[i][j];
+    for (int i = 0; i < size; i++)
+        for (int j = 0; j < 4; j++)
+            value_tmp[4 * i + j] = values[i][j];
+    doOperation_PrivIndex_Write(indices, array_tmp, value_tmp, dim, size, out_cond, priv_cond, counter, threadID, 1, net, ss);
+    free(array_tmp);
+    free(value_tmp);
 }
 
+// two-dimension private float batch write
 template <typename T>
 void ss_privindex_write(T **indices, T ****array, int len_sig, int len_exp, float *values, int dim1, int dim2, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T ***val;
+    ss_batch_convert_to_private_float(values, &val, len_sig, len_exp, size, ss);
+    ss_privindex_write(indices, array, len_sig, len_exp, val, dim1, dim2, size, out_cond, priv_cond, counter, type, threadID, net, ss);
+    ss_batch_free_operator(&val, size);
 }
 
 template <typename T>
 void ss_privindex_write(T **indices, T ****array, int len_sig, int len_exp, T ***values, int dim1, int dim2, int size, T *out_cond, T **priv_cond, int counter, std::string type, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {
-    return;
+    T ***array_tmp = (T ***)malloc(sizeof(T **) * dim1 * dim2);
+    for (int i = 0; i < dim1; i++)
+        for (int j = 0; j < dim2; j++)
+            array_tmp[i * dim2 + j] = array[i][j];
+    ss_privindex_write(indices, array_tmp, len_sig, len_exp, values, dim1 * dim2, size, out_cond, priv_cond, counter, type, threadID, net, ss);
+    free(array_tmp);
 }
 
 // Scalar private int to float conversion
@@ -2842,9 +2892,9 @@ inline void ss_convert_operator(T ***result, T ***op, int *index_array, int dim,
                 dim2 = index_array[3 * i + 1] % dim;
                 for (uint s = 0; s < numShares; s++)
                     (*result)[i][s] = op[dim1][dim2][s];
-            } else if (dim == -1) {
+            } else if (dim == -1) { // not used by "="
                 for (uint s = 0; s < numShares; s++)
-                    (*result)[i][s] = op[0][i][s];
+                    (*result)[i][s] = 0;
             } else {
                 for (uint s = 0; s < numShares; s++)
                     (*result)[i][s] = op[0][index_array[3 * i + 1]][s];
@@ -2919,9 +2969,9 @@ inline void ss_convert_operator(T ****result, T ****op, int *index_array, int di
                     dim2 = index_array[3 * i + 1] % dim;
                     for (uint s = 0; s < numShares; s++)
                         (*result)[i][j][s] = op[dim1][dim2][j][s];
-                } else if (dim == -1) {
+                } else if (dim == -1) { // not used by "="
                     for (uint s = 0; s < numShares; s++)
-                        (*result)[i][j][s] = op[0][i][j][s];
+                        (*result)[i][j][s] = 0;
                 } else {
                     for (uint s = 0; s < numShares; s++)
                         (*result)[i][j][s] = op[0][index_array[3 * i + 1]][j][s];
