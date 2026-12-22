@@ -1108,7 +1108,7 @@ void SMC_Utils::smc_mult(priv_int **a, priv_int **b, int alen_sig, int alen_exp,
 // Inputs:  a[numShares], b[numShares] - two secret-shared integers
 // Output:  result[numShares] - secret-shared quotient
 void SMC_Utils::smc_div(priv_int a, priv_int b, priv_int result, int alen, int blen, int resultlen, std::string type, int threadID) {
-    doOperation_IntDiv(MPZ_CAST(result), MPZ_CAST(a), MPZ_CAST(b), resultlen, 1, threadID, net, ss);
+    doOperation_IntDiv(MPZ_CAST(result), MPZ_CAST(a), MPZ_CAST(b), std::max(alen, blen), 1, threadID, net, ss);
 }
 
 // 2) Single integer division: private int = private int / public int
@@ -1116,7 +1116,7 @@ void SMC_Utils::smc_div(priv_int a, priv_int b, priv_int result, int alen, int b
 // Inputs:  a[numShares] - secret-shared integer, b - public integer
 // Output:  result[numShares] - secret-shared quotient
 void SMC_Utils::smc_div(priv_int a, int b, priv_int result, int alen, int blen, int resultlen, std::string type, int threadID) {
-    doOperation_IntDiv_Pub(MPZ_CAST(result), MPZ_CAST(a), (int *)&b, resultlen, 1, threadID, net, ss);
+    doOperation_IntDiv_Pub(MPZ_CAST(result), MPZ_CAST(a), (int *)&b, std::max(alen, blen), 1, threadID, net, ss);
 }
 
 // 3) Single integer division: private int = public int / private int
@@ -1124,7 +1124,7 @@ void SMC_Utils::smc_div(priv_int a, int b, priv_int result, int alen, int blen, 
 // Inputs:  a - public integer, b[numShares] - secret-shared integer
 // Output:  result[numShares] - secret-shared quotient
 void SMC_Utils::smc_div(int a, priv_int b, priv_int result, int alen, int blen, int resultlen, std::string type, int threadID) {
-    doOperation_IntDiv(MPZ_CAST(result), (int *)&a, MPZ_CAST(b), resultlen, 1, threadID, net, ss);
+    doOperation_IntDiv(MPZ_CAST(result), (int *)&a, MPZ_CAST(b), std::max(alen, blen), 1, threadID, net, ss);
 }
 
 // 4) Batch integer division: private *int = private *int / private *int
@@ -1132,7 +1132,7 @@ void SMC_Utils::smc_div(int a, priv_int b, priv_int result, int alen, int blen, 
 // Inputs:  a[size][numShares], b[size][numShares] - arrays of secret-shared integers
 // Output:  result[size][numShares] - array of secret-shared quotients
 void SMC_Utils::smc_div(priv_int *a, priv_int *b, int alen, int blen, priv_int *result, int resultlen, int size, std::string type, int threadID) {
-    doOperation_IntDiv(result, a, b, resultlen, size, threadID, net, ss);
+    doOperation_IntDiv(result, a, b, std::max(alen, blen), size, threadID, net, ss);
 }
 
 // 5) Batch integer division: private *int = public *int / private *int
@@ -1140,7 +1140,7 @@ void SMC_Utils::smc_div(priv_int *a, priv_int *b, int alen, int blen, priv_int *
 // Inputs:  a[size] - array of public integers, b[size][numShares] - array of secret-shared integers
 // Output:  result[size][numShares] - array of secret-shared quotients
 void SMC_Utils::smc_div(int *a, priv_int *b, int alen, int blen, priv_int *result, int resultlen, int size, std::string type, int threadID) {
-    doOperation_IntDiv(result, a, b, resultlen, size, threadID, net, ss);
+    doOperation_IntDiv(result, a, b, std::max(alen, blen), size, threadID, net, ss);
 }
 
 // 6) Batch integer division: private *int = private *int / public *int
@@ -1148,7 +1148,7 @@ void SMC_Utils::smc_div(int *a, priv_int *b, int alen, int blen, priv_int *resul
 // Inputs:  a[size][numShares] - array of secret-shared integers, b[size] - array of public integers
 // Output:  result[size][numShares] - array of secret-shared quotients
 void SMC_Utils::smc_div(priv_int *a, int *b, int alen, int blen, priv_int *result, int resultlen, int size, std::string type, int threadID) {
-    doOperation_IntDiv_Pub(result, a, b, resultlen, size, threadID, net, ss);
+    doOperation_IntDiv_Pub(result, a, b, std::max(alen, blen), size, threadID, net, ss);
 }
 
 /* SMC Floating-point division */
