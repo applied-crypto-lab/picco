@@ -2762,7 +2762,7 @@ void ss_batch_fl2fl(T ****a, T ****result, int adim, int resultdim, int alen_sig
 }
 
 // IntDiv_Pub overload for T** divisor (b holds raw public values at index 0)
-// Called from ss_batch_BOP_int as: doOperation_IntDiv_Pub(result, a, b, resultlen, size, threadID, net, ss)
+// Called from ss_batch_BOP_int as: doOperation_IntDiv_Pub(result, a, b, std::max(alen, blen), size, threadID, net, ss)
 // The raw int values are stored at b[i][0] by the batch overload (same convention as shifts)
 template <typename T>
 void doOperation_IntDiv_Pub(T **result, T **a, T **b, int bitlength, int size, int threadID, NodeNetwork net, replicatedSecretShare<T> *ss) {

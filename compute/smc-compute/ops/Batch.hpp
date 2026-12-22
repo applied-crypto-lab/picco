@@ -117,9 +117,9 @@ void ss_batch_BOP_int(PRIV_TYPE *result, PRIV_TYPE *a, PRIV_TYPE *b, int resultl
         doOperation_LT(result, b, a, blen, alen, resultlen, size, threadID, net, ss);
         ss->modSub(result, 1, result, size);
     } else if (op == "/") {
-        doOperation_IntDiv(result, a, b, resultlen, size, threadID, net, ss);
+        doOperation_IntDiv(result, a, b, std::max(alen, blen), size, threadID, net, ss);
     } else if (op == "/P") {
-        doOperation_IntDiv_Pub(result, a, b, resultlen, size, threadID, net, ss);
+        doOperation_IntDiv_Pub(result, a, b, std::max(alen, blen), size, threadID, net, ss);
     } else if (op == "=") {
         ss_set(a, result, alen, resultlen, size, type, threadID, net, ss);
     } else if (op == ">>") {
