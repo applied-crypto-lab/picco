@@ -130,9 +130,9 @@ void doOperation_FLMult(T ***a, T ***b, T ***result, int K, int size, int thread
       }
    }
 
-   // Compare mq (K bits) to 2^K (K+1 bits)
+   // Compare mqp1 (K+1 bits) to 2^K (K+1 bits)
    // Use K+1 as bit length for comparison since 2^K requires K+1 bits
-   doOperation_LT(b_bit, mq, const_input, K + 1, K + 1, K + 1, size, threadID, nodeNet, ss);
+   doOperation_LT(b_bit, mqp1, const_input, K + 1, K + 1, K + 1, size, threadID, nodeNet, ss);
 
    for (int i = 0; i < size; i++) {
       for (uint s = 0; s < numShares; s++) {
