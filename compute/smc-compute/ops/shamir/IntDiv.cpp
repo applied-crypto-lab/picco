@@ -49,7 +49,8 @@ void doOperation_IntDiv_Pub(mpz_t *result, mpz_t *a, int *b, int k, int size, in
 }
 
 void doOperation_IntDiv_Pub(mpz_t *result, mpz_t *a, mpz_t *b, int k, int size, int threadID, NodeNetwork net, SecretShare *ss) {
-    int lambda = DIVISION_ACCURACY;
+    k = std::max(k, 2);
+    int lambda = std::min(DIVISION_ACCURACY, k - 1);
     mpz_t const0, const1, const2, constk;
     mpz_init_set_ui(const0, 0);
     mpz_init_set_ui(const1, 1);
@@ -162,12 +163,13 @@ void doOperation_IntDiv(mpz_t result, mpz_t a, mpz_t b, int k, int threadID, Nod
 }
 
 void doOperation_IntDiv(mpz_t *result, mpz_t *a, mpz_t *b, int k, int size, int threadID, NodeNetwork net, SecretShare *ss) {
+    k = std::max(k, 2);
     // Set theta
     double t = k / 3.5;
     int theta = ceil(log2(t));
     // lambda adjusts the resolution of y in the algorithm, reducing error
     // defined in common/shared.h as DIVISION_ACCURACY
-    int lambda = DIVISION_ACCURACY;
+    int lambda = std::min(DIVISION_ACCURACY, k - 1);
     // Set alpha
     mpz_t alpha, const1, const2, inv2;
     mpz_init_set_ui(const1, 1);
