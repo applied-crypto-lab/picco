@@ -76,6 +76,7 @@ void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
 void 	compute_modulus_for_private_index(astexpr);
 void 	compute_modulus_for_initializers(astspec, astdecl);
+static int promote_int_const_to_float(astexpr, astexpr);
 bool    is_float_literal(const char *);
 int     compare_specs(astspec, int);
 static void need_tmp(int);
@@ -1125,6 +1126,14 @@ assignment_expression:
 
       //do security check here
       security_check_for_assignment($1, $3);
+      if($2 != ASS_eq && $1->flag == PRI && $1->ftype == 1 && $3->flag == PUB){
+          promote_int_const_to_float($3, $1);
+          $3->ftype = 1;
+          $3->size = $1->size;
+          $3->sizeexp = $1->sizeexp;
+      }
+      if($2 != ASS_eq && $1->flag == PRI)
+          compute_modulus_for_BOP($1, $3, $2 == ASS_mul ? BOP_mul : $2 == ASS_div ? BOP_div : $2 == ASS_sub ? BOP_sub : BOP_add);
       // int = float converts like a cast
       if($2 == ASS_eq && $1->flag == PRI && $3->type != FUNCCALL)
           compute_modulus_for_UOP($1, $3);

@@ -4684,7 +4684,7 @@ void ast_expr_show(astexpr tree) {
         }
         // left side is private while the right side is public
         else if (tree->left->flag == PRI && tree->right->flag == PUB) {
-            if (is_private_struct(tree->left) || is_private_struct_field(tree->left) || is_private_indexed(tree->left)) {
+            if ((tree->opid != ASS_eq && !tree->left->isptr) || is_private_struct(tree->left) || is_private_struct_field(tree->left) || is_private_indexed(tree->left)) {
                 ast_priv_assignment_show(tree, -1);
                 break;
             }
