@@ -97,12 +97,6 @@ void SecretShare::randInit(unsigned char *keys[KEYSIZE]) {
 
     mpz_t seed;
     mpz_init(seed);
-    unsigned char temp_key[KEYSIZE];
-    gmp_randinit_default(rstate_mine);
-    if (!RAND_bytes(temp_key, KEYSIZE))
-        printf("Key, iv generation error\n");
-    mpz_import(seed, KEYSIZE, 1, sizeof(temp_key[0]), 0, 0, temp_key);
-    gmp_randseed(rstate_mine, seed);
 
     // used for mult, could probably be moved into randInit but we'd need to pass keys along
 
@@ -197,17 +191,14 @@ void SecretShare::randInit_thread_mult(int threadID) {
         return;
     }
     if (rand_isFirst_thread_mult[threadID] == 0) {
-        for (size_t i = 0; i < 2 * threshold; i++) {
-            print_hexa(mult_keys[i], KEYSIZE);
-        }
         mpz_t seed;
         mpz_init(seed);
-        for (size_t threadID = 0; threadID < (size_t)numThreads; threadID++) {
-            for (size_t i = 0; i < (size_t)(2 * threshold); i++) {
-                gmp_randinit_default(rstates_thread_mult[i][threadID]);
-                mpz_import(seed, KEYSIZE, 1, sizeof(mult_keys[i][0]), 0, 0, mult_keys[i]);
-                gmp_randseed(rstates_thread_mult[i][threadID], seed);
-            }
+        for (size_t i = 0; i < (size_t)(2 * threshold); i++) {
+            gmp_randinit_default(rstates_thread_mult[i][threadID]);
+            mpz_import(seed, KEYSIZE, 1, sizeof(mult_keys[i][0]), 0, 0, mult_keys[i]);
+            mpz_mul_2exp(seed, seed, 32);
+            mpz_add_ui(seed, seed, threadID + 1);
+            gmp_randseed(rstates_thread_mult[i][threadID], seed);
         }
     }
 }
@@ -227,6 +218,8 @@ void SecretShare::randInit_thread(int threadID) {
         }
         for (size_t i = 0; i < polynomials.size(); i++) {
             gmp_randinit_default(rstates_thread[i][threadID]);
+            mpz_mul_2exp(temp_keys[i], temp_keys[i], 32);
+            mpz_add_ui(temp_keys[i], temp_keys[i], threadID + 1);
             gmp_randseed(rstates_thread[i][threadID], temp_keys[i]);
         }
     }
@@ -406,6 +399,21 @@ void SecretShare::print_poly() {
     return;
 }
 
+void SecretShare::randFieldElement(mpz_t result) {
+    static thread_local vector<unsigned char> buffer(64 * 8 * mpz_size(fieldSize));
+    static thread_local size_t position = buffer.size();
+    do {
+        if (position + 8 * mpz_size(fieldSize) > buffer.size()) {
+            if (RAND_bytes(buffer.data(), buffer.size()) != 1)
+                throw std::runtime_error("[randFieldElement] RAND_bytes failed");
+            position = 0;
+        }
+        mpz_import(result, mpz_size(fieldSize), -1, 8, 0, 0, &buffer[position]);
+        mpz_fdiv_r_2exp(result, result, mpz_sizeinbase(fieldSize, 2));
+        position += 8 * mpz_size(fieldSize);
+    } while (mpz_cmp(result, fieldSize) >= 0);
+}
+
 /* the function creates n=peers shares of the second argument */
 void SecretShare::getShares(mpz_t *shares, mpz_t secret) {
 
@@ -429,7 +437,7 @@ void SecretShare::getShares(mpz_t *shares, mpz_t secret) {
         if (degree == 0)
             mpz_set(coefficient, secret);
         else {
-            mpz_urandomm(coefficient, rstate_mine, fieldSize);
+            randFieldElement(coefficient);
 
             // the coefficient of the highest degree has to be non-zer to
             //  guarantee that this is a polynomial of degree t
@@ -463,7 +471,7 @@ void SecretShare::getShares(mpz_t **shares, mpz_t *secrets, int size) {
             if (degree == 0)
                 mpz_set(coefficient, secrets[i]);
             else {
-                mpz_urandomm(coefficient, rstate_mine, fieldSize);
+                randFieldElement(coefficient);
 
                 // the most significant coefficient must be non-zero
                 if (degree == (size_t)threshold && mpz_sgn(coefficient) == 0)
@@ -1265,7 +1273,11 @@ void SecretShare::generateRandValue(mpz_t mod, int size, mpz_t *results, int thr
     }*/
 }
 
-void SecretShare::PRZS(mpz_t mod, int size, mpz_t *results) {
+void SecretShare::PRZS(mpz_t mod, int size, mpz_t *results, int threadID) {
+    if (threadID != -1 && rand_isFirst_thread[threadID] == 0) {
+        randInit_thread(threadID);
+        rand_isFirst_thread[threadID] = 1;
+    }
     mpz_t temp, temp2;
     mpz_init(temp);
     mpz_init(temp2);
@@ -1283,7 +1295,7 @@ void SecretShare::PRZS(mpz_t mod, int size, mpz_t *results) {
             mpz_set_ui(temp, 0);
             // Generate t random values from the PRG/PRF
             for (size_t j = 0; j < (size_t)threshold; j++) {
-                mpz_urandomm(rand[j], rstates[m], mod);
+                mpz_urandomm(rand[j], threadID == -1 ? rstates[m] : rstates_thread[m][threadID], mod);
                 temp_int = pow(myID, j + 1);
                 // printf("%i^%i = %i\n", myID, j+1, temp_int);
                 modMul(temp2, rand[j], temp_int); // i^j * rand[j]
@@ -1548,19 +1560,19 @@ void SecretShare::ss_input(int id, float *var, int size, std::string type, std::
 
 // input randomly generated private int
 void SecretShare::ss_input(mpz_t *var, std::string type) {
-    mpz_urandomm(*var, rstate_mine, fieldSize);
+    randFieldElement(*var);
 }
 
 // input randomly generated private float
 void SecretShare::ss_input(mpz_t **var, std::string type) {
     for (int i = 0; i < 4; i++)
-        mpz_urandomm((*var)[i], rstate_mine, fieldSize);
+        randFieldElement((*var)[i]);
 }
 
 // input randomly generated private int arr
 void SecretShare::ss_input(mpz_t *var, int size, std::string type) {
     for (size_t i = 0; i < (size_t)size; i++) {
-        mpz_urandomm(var[i], rstate_mine, fieldSize);
+        randFieldElement(var[i]);
     }
 }
 
@@ -1568,7 +1580,7 @@ void SecretShare::ss_input(mpz_t *var, int size, std::string type) {
 void SecretShare::ss_input(mpz_t **var, int size, std::string type) {
     for (size_t i = 0; i < (size_t)size; i++) {
         for (int j = 0; j < 4; j++)
-            mpz_urandomm(var[i][j], rstate_mine, fieldSize);
+            randFieldElement(var[i][j]);
     }
 }
 

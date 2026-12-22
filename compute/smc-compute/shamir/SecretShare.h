@@ -66,6 +66,8 @@ public:
 
     void print_poly();
 
+    void randFieldElement(mpz_t);
+
     // Create n shares of a secret or multiple secrets
     void getShares(mpz_t *, mpz_t);
     void getShares(mpz_t **, mpz_t *, int);
@@ -157,7 +159,7 @@ public:
     void generateRandValue(mpz_t mod, int size, mpz_t *results);
     void generateRandValue(mpz_t mod, int size, mpz_t *results, int threadID);
 
-    void PRZS(mpz_t mod, int size, mpz_t *results);
+    void PRZS(mpz_t mod, int size, mpz_t *results, int threadID);
 
     int getCoefIndex(int k);
 
@@ -233,7 +235,6 @@ private:
     static gmp_randstate_t *rstatesMult;
 
     static int *rand_isFirst_thread_mult;
-    gmp_randstate_t rstate_mine;
     static gmp_randstate_t **rstates_thread_mult;
 
     // for 3-party multiplication

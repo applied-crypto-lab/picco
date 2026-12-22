@@ -69,7 +69,7 @@ void PRandBit(int size, mpz_t *results, int threadID, NodeNetwork net, SecretSha
 
     // PRandFld (generating a uniformly random field element [r])
     ss->generateRandValue(field, size, u, threadID);
-    ss->PRZS(field, size, przs);
+    ss->PRZS(field, size, przs, threadID);
 
     // MulPub (squaring [r])
     ss->modMul(v, u, u, size);
