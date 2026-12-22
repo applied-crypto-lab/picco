@@ -28,6 +28,7 @@ void doOperation_Inv(mpz_t *shares, mpz_t *results, int size, int threadID, Node
     mpz_t *R = (mpz_t *)malloc(sizeof(mpz_t) * size);
     mpz_t **buffer = (mpz_t **)malloc(sizeof(mpz_t *) * peers);
     mpz_t *temp = (mpz_t *)malloc(sizeof(mpz_t) * size);
+    mpz_t *przs = (mpz_t *)malloc(sizeof(mpz_t) * size);
     // initialziation
     for (int i = 0; i < peers; i++) {
         buffer[i] = (mpz_t *)malloc(sizeof(mpz_t) * size);
@@ -38,6 +39,7 @@ void doOperation_Inv(mpz_t *shares, mpz_t *results, int size, int threadID, Node
     for (int i = 0; i < size; i++) {
         mpz_init(R[i]);
         mpz_init(temp[i]);
+        mpz_init(przs[i]);
     }
 
     // start computation
@@ -50,6 +52,8 @@ void doOperation_Inv(mpz_t *shares, mpz_t *results, int size, int threadID, Node
     // Open_print(R, "Inv R ", size, threadID, net, ss);
 
     ss->modMul(temp, shares, R, size);
+    ss->PRZS(field, size, przs, threadID);
+    ss->modAdd(temp, temp, przs, size);
     // net.broadcastToPeers(temp, size, buffer, threadID);
     // ss->reconstructSecret(results, buffer, size);
     // Open(temp, results, size, threadID, net, ss); // why does this not work?
@@ -70,7 +74,9 @@ void doOperation_Inv(mpz_t *shares, mpz_t *results, int size, int threadID, Node
     for (int i = 0; i < size; i++) {
         mpz_clear(R[i]);
         mpz_clear(temp[i]);
+        mpz_clear(przs[i]);
     }
     free(R);
     free(temp);
+    free(przs);
 }

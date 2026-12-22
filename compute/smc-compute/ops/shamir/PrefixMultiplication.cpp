@@ -112,6 +112,8 @@ void doOperation_PrefixMult(mpz_t **input, mpz_t **result, int length_k, int siz
             ss->modMul(U[i * size + j], input[i][j], R[i * size + j]);
         }
     }
+    ss->PRZS(field, length_k * size, przs, threadID);
+    ss->modAdd(U, U, przs, length_k * size);
     net.broadcastToPeers(U, length_k * size, buffer1, threadID);
     ss->reconstructSecret(U, buffer1, length_k * size);
     // end step 9
