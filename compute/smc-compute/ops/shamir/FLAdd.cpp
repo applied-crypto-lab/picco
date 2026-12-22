@@ -319,7 +319,7 @@ void doOperation_FLAdd(mpz_t **A2, mpz_t **B1, mpz_t **result1, int K, int L, in
 
     ss->modSub(temp1, const1, B[2], size);
     Mult(temp2, temp1, A[2], size, threadID, net, ss);
-    Mult(temp3, A[3], temp2, size, threadID, net, ss);
+    Mult(temp3, B[3], temp2, size, threadID, net, ss);
     ss->modAdd(S, S, temp3, size);
 
     ss->copy(V, result[0], size);
