@@ -137,7 +137,7 @@ void SecretShare::randInit(unsigned char *keys[KEYSIZE]) {
     int k = 0;
     for (it = polynomials.begin(); it != polynomials.end(); it++) {
         mpz_init(temp_keys[k]);
-        mpz_set_str(temp_keys[k], ((*it).first).c_str(), BASE_10);
+        mpz_import(temp_keys[k], (*it).first.size(), 1, 1, 0, 0, (*it).first.data());
         k++;
     }
     rstates = (gmp_randstate_t *)malloc(sizeof(gmp_randstate_t) * polynomials.size());
@@ -222,7 +222,7 @@ void SecretShare::randInit_thread(int threadID) {
         int k = 0;
         for (it = polynomials.begin(); it != polynomials.end(); it++) {
             mpz_init(temp_keys[k]);
-            mpz_set_str(temp_keys[k], ((*it).first).c_str(), BASE_10);
+            mpz_import(temp_keys[k], (*it).first.size(), 1, 1, 0, 0, (*it).first.data());
             k++;
         }
         for (size_t i = 0; i < polynomials.size(); i++) {
