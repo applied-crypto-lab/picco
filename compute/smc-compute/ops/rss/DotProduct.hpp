@@ -172,7 +172,6 @@ void Rss_DotProd_5pc(T **c, T **a, T **b, uint array_size, uint size, uint ring_
     }
 
     T z = T(0);
-    uint tracker;
     uint idx;
     for (i = 0; i < size; i++) {
         // Compute dot product using interface format: a[idx][s], b[idx][s]
@@ -186,19 +185,19 @@ void Rss_DotProd_5pc(T **c, T **a, T **b, uint array_size, uint size, uint ring_
                    a[idx][5] * (b[idx][0] + b[idx][4]);
         }
 
+        uint trackers[6] = {0, 0, 0, 0, 0, 0};
         for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
             for (uint T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if (((int)p_prime != (pid)) and (!(p_prime_in_T(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T(p_prime, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     ((int)p_prime == pid) and (!(chi_p_prime_in_T(pid, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }
@@ -264,7 +263,6 @@ void Rss_DotProd_7pc(T **c, T **a, T **b, uint array_size, uint size, uint ring_
     }
 
     T z = T(0);
-    uint tracker;
     uint idx;
     for (i = 0; i < size; i++) {
         // Compute dot product using interface format: a[idx][s], b[idx][s]
@@ -293,19 +291,19 @@ void Rss_DotProd_7pc(T **c, T **a, T **b, uint array_size, uint size, uint ring_
                 a[idx][19] * (b[idx][0] + b[idx][5] + b[idx][6]);
         }
 
+        uint trackers[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
             for (uint T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if (((int)p_prime != (pid)) and (!(p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     ((int)p_prime == pid) and (!(chi_p_prime_in_T_7(pid, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }

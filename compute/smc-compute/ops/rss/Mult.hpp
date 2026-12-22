@@ -399,7 +399,7 @@ void Rss_Mult_5pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNetwork no
         ss->prg_getrandom(i, bytes, prg_ctrs[i] * size, buffer[i]);
     }
     T z = T(0);
-    uint tracker;
+    uint trackers[6] = {0, 0, 0, 0, 0, 0};
     for (i = 0; i < size; i++) {
         // Fixed indexing: arrays are [element][share] not [share][element]
         v[i] = a[i][0] * (b[i][0] + b[i][1] + b[i][2] + b[i][3] + b[i][4] + b[i][5]) +
@@ -417,21 +417,20 @@ void Rss_Mult_5pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNetwork no
     for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
         // printf("\n");
         for (uint T_index = 0; T_index < numShares; T_index++) {
-            tracker = 0;
             if ((p_prime != (pid)) and (!(p_prime_in_T(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T(p_prime, ss->T_map_mpc[T_index], numParties)))) {
                 for (i = 0; i < size; i++) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                 }
-                tracker += 1;
+                trackers[T_index] += 1;
             } else if (
                 (p_prime == pid) and (!(chi_p_prime_in_T(pid, ss->T_map_mpc[T_index], numParties)))) {
                 for (i = 0; i < size; i++) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
                 }
-                tracker += 1;
+                trackers[T_index] += 1;
             }
         }
     }
@@ -488,7 +487,6 @@ void Rss_Mult_fixed_b_5pc(T **c, T **a, T **b, uint b_index, uint size, uint rin
         ss->prg_getrandom(i, bytes, prg_ctrs[i] * size, buffer[i]);
     }
     T z = 0;
-    uint tracker;
     for (i = 0; i < size; i++) {
         // Fixed: use a[i][s] for element i, b[b_index][s] for fixed element
         v[i] = a[i][0] * (b[b_index][0] + b[b_index][1] + b[b_index][2] + b[b_index][3] + b[b_index][4] + b[b_index][5]) +
@@ -505,19 +503,19 @@ void Rss_Mult_fixed_b_5pc(T **c, T **a, T **b, uint b_index, uint size, uint rin
     }
 
     for (i = 0; i < size; i++) {
+        uint trackers[6] = {0, 0, 0, 0, 0, 0};
         for (p_prime = 1; p_prime < numParties + 1; p_prime++) {
             for (T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if ((p_prime != (pid)) and (!(p_prime_in_T(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T(p_prime, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     (p_prime == pid) and (!(chi_p_prime_in_T(pid, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }
@@ -657,7 +655,7 @@ void Rss_Mult_7pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNetwork no
         ss->prg_getrandom(i, bytes, prg_ctrs[i] * size, buffer[i]);
     }
     T z = T(0);
-    uint tracker;
+    uint trackers[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     // gettimeofday(&start, NULL);
     // Fixed indexing: arrays are [element][share] not [share][element]
     for (i = 0; i < size; i++) {
@@ -692,21 +690,20 @@ void Rss_Mult_7pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNetwork no
     for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
         // printf("\n");
         for (uint T_index = 0; T_index < numShares; T_index++) {
-            tracker = 0;
             if ((p_prime != (pid)) and (!(p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index], numParties)))) {
                 for (i = 0; i < size; i++) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                 }
-                tracker += 1;
+                trackers[T_index] += 1;
             } else if (
                 (p_prime == pid) and (!(chi_p_prime_in_T_7(pid, ss->T_map_mpc[T_index], numParties)))) {
                 for (i = 0; i < size; i++) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
                 }
-                tracker += 1;
+                trackers[T_index] += 1;
             }
         }
     }
@@ -776,7 +773,6 @@ void Rss_Mult_fixed_b_7pc(T **c, T **a, T **b, uint b_index, uint size, uint rin
         // memset(c[i], 0, sizeof(T) * size);
     }
     T z = T(0);
-    uint tracker;
     // Fixed indexing: arrays are [element][share] not [share][element]
     for (i = 0; i < size; i++) {
         v[i] =
@@ -807,21 +803,21 @@ void Rss_Mult_fixed_b_7pc(T **c, T **a, T **b, uint b_index, uint size, uint rin
     }
     for (i = 0; i < size; i++) {
         // printf("finished calculating v\n");
+        uint trackers[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         for (p_prime = 1; p_prime < numParties + 1; p_prime++) {
             // printf("\n");
             for (T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if ((p_prime != (pid)) and (!(p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     (p_prime == pid) and (!(chi_p_prime_in_T_7(pid, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] += z;  // Fixed: [element][share]
                     v[i] -= z;
 
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }
@@ -882,7 +878,6 @@ void Rss_Mult_Bitwise_7pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNe
         // memset(c[i], 0, sizeof(T) * size);
     }
     T z = T(0);
-    uint tracker;
     // Fixed indexing: arrays are [element][share] not [share][element]
     for (i = 0; i < size; i++) {
         v[i] =
@@ -913,21 +908,21 @@ void Rss_Mult_Bitwise_7pc(T **c, T **a, T **b, uint size, uint ring_size, NodeNe
     }
     for (i = 0; i < size; i++) {
         // printf("finished calculating v\n");
+        uint trackers[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
             // printf("\n");
             for (uint T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if ((p_prime != (pid)) and (!(p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] ^= z;  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     (p_prime == pid) and (!(chi_p_prime_in_T_7(pid, ss->T_map_mpc[T_index], numParties)))) {
-                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + tracker) * bytes, bytes);
+                    memcpy(&z, buffer[T_index] + (i * prg_ctrs[T_index] + trackers[T_index]) * bytes, bytes);
                     c[i][T_index] ^= z;  // Fixed: [element][share]
                     v[i] ^= z;
 
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }
@@ -985,7 +980,6 @@ void Rss_Mult_Byte_7pc(uint8_t **c, uint8_t **a, uint8_t **b, uint size, NodeNet
         // printf("case )\n");
         // memset(c[i], 0, sizeof(uint8_t) * size);
     }
-    uint tracker = 0;
     uint trackers[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
     // Fixed indexing: arrays are [element][share] not [share][element]
@@ -1021,17 +1015,16 @@ void Rss_Mult_Byte_7pc(uint8_t **c, uint8_t **a, uint8_t **b, uint size, NodeNet
         for (uint p_prime = 1; p_prime < numParties + 1; p_prime++) {
             // printf("\n");
             for (uint T_index = 0; T_index < numShares; T_index++) {
-                tracker = 0;
                 if ((p_prime != (pid)) and (!(p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index]))) and (!(chi_p_prime_in_T_7(p_prime, ss->T_map_mpc[T_index], numParties)))) {
                     c[i][T_index] ^= buffer[T_index][trackers[T_index]];  // Fixed: [element][share]
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 } else if (
                     (p_prime == pid) and (!(chi_p_prime_in_T_7(pid, ss->T_map_mpc[T_index], numParties)))) {
                     c[i][T_index] = c[i][T_index] ^ buffer[T_index][trackers[T_index]];  // Fixed: [element][share]
 
                     v[i] ^= buffer[T_index][trackers[T_index]];
 
-                    tracker += 1;
+                    trackers[T_index] += 1;
                 }
             }
         }
