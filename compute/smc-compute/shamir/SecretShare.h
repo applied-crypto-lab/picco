@@ -36,6 +36,7 @@
 #include <map>
 #include <math.h>
 #include <numeric>
+#include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <regex>
 #include <sstream>
@@ -49,6 +50,13 @@
 #define BASE_10 10     // number base for mpz_t
 
 using std::vector;
+
+struct prg_state {
+    EVP_CIPHER_CTX *ctx;
+    unsigned char *buffer;
+    int size;
+    int position;
+};
 
 class SecretShare {
 
@@ -154,6 +162,10 @@ public:
     void randInit_thread(int threadID);
     void randInit_thread_mult(int threadID);
 
+    void prg_setup(prg_state &state, const unsigned char *key, int threadID);
+    void prg_urandomb(mpz_t result, prg_state &state, int bits);
+    void prg_urandomm(mpz_t result, prg_state &state, mpz_t mod);
+
     void generateRandValue(int bits, int size, mpz_t *results);
     void generateRandValue(int bits, int size, mpz_t *results, int threadID);
     void generateRandValue(mpz_t mod, int size, mpz_t *results);
@@ -217,7 +229,6 @@ private:
     mpz_t **lagrangeWeightsMult;
     mpz_t **sharingMatrix;
     //    int bits;
-    gmp_randstate_t rstate;
 
     // peers to whom a share or shares will be sent, numbered consequently
     // from myID (myID+1, ..., myID+t)
@@ -232,10 +243,10 @@ private:
 
     unsigned char **mult_keys;
     // additional data structures for multiplication
-    static gmp_randstate_t *rstatesMult;
+    static prg_state *rstatesMult;
 
     static int *rand_isFirst_thread_mult;
-    static gmp_randstate_t **rstates_thread_mult;
+    static prg_state **rstates_thread_mult;
 
     // for 3-party multiplication
     gmp_randstate_t rstate_0;
@@ -248,8 +259,8 @@ private:
     // from Random.cpp
     // int rand_isInitialized;
     static int *rand_isFirst_thread;
-    static gmp_randstate_t *rstates;
-    static gmp_randstate_t **rstates_thread;
+    static prg_state *rstates;
+    static prg_state **rstates_thread;
     static pthread_mutex_t mutex;
 
     mpz_t *poly_evaluation; // stores polynomial evaluation for random generation, only is filled once

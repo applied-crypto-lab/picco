@@ -23,12 +23,12 @@
 
 using std::cout;
 using std::endl;
-gmp_randstate_t *SecretShare::rstatesMult;
-gmp_randstate_t **SecretShare::rstates_thread_mult;
+prg_state *SecretShare::rstatesMult;
+prg_state **SecretShare::rstates_thread_mult;
 int *SecretShare::rand_isFirst_thread_mult = NULL;
 
-gmp_randstate_t *SecretShare::rstates;
-gmp_randstate_t **SecretShare::rstates_thread;
+prg_state *SecretShare::rstates;
+prg_state **SecretShare::rstates_thread;
 int *SecretShare::rand_isFirst_thread = NULL;
 
 pthread_mutex_t SecretShare::mutex;
@@ -93,18 +93,11 @@ SecretShare::SecretShare(unsigned int p, unsigned int t, mpz_t mod, unsigned int
 
 void SecretShare::randInit(unsigned char *keys[KEYSIZE]) {
 
-    gmp_randinit_default(rstate);
-
-    mpz_t seed;
-    mpz_init(seed);
-
     // used for mult, could probably be moved into randInit but we'd need to pass keys along
 
-    rstatesMult = (gmp_randstate_t *)malloc(sizeof(gmp_randstate_t) * (2 * threshold));
+    rstatesMult = (prg_state *)malloc(sizeof(prg_state) * (2 * threshold));
     for (size_t i = 0; i < (size_t)(2 * threshold); i++) {
-        gmp_randinit_default(rstatesMult[i]);
-        mpz_import(seed, KEYSIZE, 1, sizeof(keys[i][0]), 0, 0, keys[i]);
-        gmp_randseed(rstatesMult[i], seed);
+        prg_setup(rstatesMult[i], keys[i], -1);
     }
 
     // initialize PRGs for (non-)interactive random generation
@@ -116,28 +109,22 @@ void SecretShare::randInit(unsigned char *keys[KEYSIZE]) {
         rand_isFirst_thread_mult[i] = 0;
     }
 
-    rstates_thread = (gmp_randstate_t **)malloc(sizeof(gmp_randstate_t *) * polynomials.size());
+    rstates_thread = (prg_state **)malloc(sizeof(prg_state *) * polynomials.size());
     for (size_t i = 0; i < polynomials.size(); i++) {
-        rstates_thread[i] = (gmp_randstate_t *)malloc(sizeof(gmp_randstate_t) * numThreads);
+        rstates_thread[i] = (prg_state *)malloc(sizeof(prg_state) * numThreads);
     }
 
-    rstates_thread_mult = (gmp_randstate_t **)malloc(sizeof(gmp_randstate_t *) * (2 * threshold));
+    rstates_thread_mult = (prg_state **)malloc(sizeof(prg_state *) * (2 * threshold));
     for (size_t i = 0; i < (size_t)(2 * threshold); i++) {
-        rstates_thread_mult[i] = (gmp_randstate_t *)malloc(sizeof(gmp_randstate_t) * numThreads);
+        rstates_thread_mult[i] = (prg_state *)malloc(sizeof(prg_state) * numThreads);
     }
 
     std::map<std::string, vector<int>>::iterator it;
-    mpz_t *temp_keys = (mpz_t *)malloc(sizeof(mpz_t) * polynomials.size());
+    rstates = (prg_state *)malloc(sizeof(prg_state) * polynomials.size());
     int k = 0;
     for (it = polynomials.begin(); it != polynomials.end(); it++) {
-        mpz_init(temp_keys[k]);
-        mpz_import(temp_keys[k], (*it).first.size(), 1, 1, 0, 0, (*it).first.data());
+        prg_setup(rstates[k], (const unsigned char *)(*it).first.data(), -1);
         k++;
-    }
-    rstates = (gmp_randstate_t *)malloc(sizeof(gmp_randstate_t) * polynomials.size());
-    for (size_t i = 0; i < polynomials.size(); i++) {
-        gmp_randinit_default(rstates[i]);
-        gmp_randseed(rstates[i], temp_keys[i]);
     }
 
     // computing polynomial evaluation on points once
@@ -182,7 +169,38 @@ void SecretShare::randInit(unsigned char *keys[KEYSIZE]) {
     free(temp1);
     free(temp2);
     mpz_clear(zero);
-    mpz_clear(seed);
+}
+
+void SecretShare::prg_setup(prg_state &state, const unsigned char *key, int threadID) {
+    unsigned char counter[AES_BLOCK_SIZE] = {0};
+    int stream = threadID + 1;
+    memcpy(counter, &stream, sizeof(stream));
+    state.ctx = EVP_CIPHER_CTX_new();
+    if (EVP_EncryptInit_ex(state.ctx, EVP_aes_128_ctr(), NULL, key, counter) != 1)
+        throw std::runtime_error("[prg_setup] AES failed");
+    state.size = 64 * 8 * mpz_size(fieldSize);
+    state.buffer = (unsigned char *)malloc(state.size);
+    state.position = state.size;
+}
+
+void SecretShare::prg_urandomb(mpz_t result, prg_state &state, int bits) {
+    int words = (bits + 63) / 64;
+    if (state.position + 8 * words > state.size) {
+        int len;
+        memset(state.buffer, 0, state.size);
+        if (EVP_EncryptUpdate(state.ctx, state.buffer, &len, state.buffer, state.size) != 1)
+            throw std::runtime_error("[prg_urandomb] AES failed");
+        state.position = 0;
+    }
+    mpz_import(result, words, -1, 8, 0, 0, state.buffer + state.position);
+    mpz_fdiv_r_2exp(result, result, bits);
+    state.position += 8 * words;
+}
+
+void SecretShare::prg_urandomm(mpz_t result, prg_state &state, mpz_t mod) {
+    do {
+        prg_urandomb(result, state, mpz_sizeinbase(mod, 2));
+    } while (mpz_cmp(result, mod) >= 0);
 }
 
 void SecretShare::randInit_thread_mult(int threadID) {
@@ -191,14 +209,8 @@ void SecretShare::randInit_thread_mult(int threadID) {
         return;
     }
     if (rand_isFirst_thread_mult[threadID] == 0) {
-        mpz_t seed;
-        mpz_init(seed);
         for (size_t i = 0; i < (size_t)(2 * threshold); i++) {
-            gmp_randinit_default(rstates_thread_mult[i][threadID]);
-            mpz_import(seed, KEYSIZE, 1, sizeof(mult_keys[i][0]), 0, 0, mult_keys[i]);
-            mpz_mul_2exp(seed, seed, 32);
-            mpz_add_ui(seed, seed, threadID + 1);
-            gmp_randseed(rstates_thread_mult[i][threadID], seed);
+            prg_setup(rstates_thread_mult[i][threadID], mult_keys[i], threadID);
         }
     }
 }
@@ -209,18 +221,10 @@ void SecretShare::randInit_thread(int threadID) {
     }
     if (rand_isFirst_thread[threadID] == 0) {
         std::map<std::string, vector<int>>::iterator it;
-        mpz_t *temp_keys = (mpz_t *)malloc(sizeof(mpz_t) * polynomials.size());
         int k = 0;
         for (it = polynomials.begin(); it != polynomials.end(); it++) {
-            mpz_init(temp_keys[k]);
-            mpz_import(temp_keys[k], (*it).first.size(), 1, 1, 0, 0, (*it).first.data());
+            prg_setup(rstates_thread[k][threadID], (const unsigned char *)(*it).first.data(), threadID);
             k++;
-        }
-        for (size_t i = 0; i < polynomials.size(); i++) {
-            gmp_randinit_default(rstates_thread[i][threadID]);
-            mpz_mul_2exp(temp_keys[i], temp_keys[i], 32);
-            mpz_add_ui(temp_keys[i], temp_keys[i], threadID + 1);
-            gmp_randseed(rstates_thread[i][threadID], temp_keys[i]);
         }
     }
 }
@@ -1127,7 +1131,7 @@ void SecretShare::PRG_thread(mpz_t **output, uint size, uint start_ind, int thre
         }
         for (size_t i = 0; i < threshold; i++) {
             for (size_t j = 0; j < (size_t)size; j++) {
-                mpz_urandomm(output[i][j], rstates_thread_mult[i + start_ind][threadID], fieldSize);
+                prg_urandomm(output[i][j], rstates_thread_mult[i + start_ind][threadID], fieldSize);
             }
         }
     }
@@ -1138,7 +1142,7 @@ void SecretShare::PRG_thread(mpz_t **output, uint size, uint start_ind, int thre
 void SecretShare::PRG(mpz_t **output, uint size, uint start_ind) {
     for (size_t i = 0; i < threshold; i++) {
         for (size_t j = 0; j < (size_t)size; j++) {
-            mpz_urandomm(output[i][j], rstatesMult[i + start_ind], fieldSize);
+            prg_urandomm(output[i][j], rstatesMult[i + start_ind], fieldSize);
         }
     }
 }
@@ -1177,7 +1181,7 @@ void SecretShare::generateRandValue(int bits, int size, mpz_t *results) {
     for (size_t i = 0; i < (size_t)size; i++) {
         for (int m = 0; m < polysize; m++) {
             // Generate a uniformly distributed random integer in the range 0 to 2*bits-1, inclusive.
-            mpz_urandomb(rand, rstates[m], bits);
+            prg_urandomb(rand, rstates[m], bits);
 
             // mpz_div_ui(rand, rand, combinations);
             modMul(temp, rand, poly_evaluation[m]);
@@ -1207,7 +1211,7 @@ void SecretShare::generateRandValue(int bits, int size, mpz_t *results, int thre
     for (size_t i = 0; i < (size_t)size; i++) {
         for (int m = 0; m < polysize; m++) {
             // getNextRandValue(m, bits, polynomials, rand, threadID);
-            mpz_urandomb(rand, rstates_thread[m][threadID], bits);
+            prg_urandomb(rand, rstates_thread[m][threadID], bits);
 
             // mpz_div_ui(rand, rand, combinations);
             modMul(temp, rand, poly_evaluation[m]);
@@ -1227,7 +1231,7 @@ void SecretShare::generateRandValue(mpz_t mod, int size, mpz_t *results) {
     for (size_t i = 0; i < (size_t)size; i++) {
         for (int m = 0; m < polysize; m++) {
             // Generate a uniform random integer in the range 0 to mod-1, inclusive
-            mpz_urandomm(rand, rstates[m], mod);
+            prg_urandomm(rand, rstates[m], mod);
             // mpz_div_ui(rand, rand, combinations);not needed
             modMul(temp, rand, poly_evaluation[m]);
             modAdd(results[i], results[i], temp);
@@ -1257,7 +1261,7 @@ void SecretShare::generateRandValue(mpz_t mod, int size, mpz_t *results, int thr
     for (size_t i = 0; i < (size_t)size; i++) {
         for (int m = 0; m < polysize; m++) {
             // getNextRandValue(m, mod, polynomials, rand, threadID);
-            mpz_urandomm(rand, rstates_thread[m][threadID], mod);
+            prg_urandomm(rand, rstates_thread[m][threadID], mod);
             // mpz_div_ui(rand, rand, combinations);
             modMul(temp, rand, poly_evaluation[m]);
             modAdd(results[i], results[i], temp);
@@ -1295,7 +1299,7 @@ void SecretShare::PRZS(mpz_t mod, int size, mpz_t *results, int threadID) {
             mpz_set_ui(temp, 0);
             // Generate t random values from the PRG/PRF
             for (size_t j = 0; j < (size_t)threshold; j++) {
-                mpz_urandomm(rand[j], threadID == -1 ? rstates[m] : rstates_thread[m][threadID], mod);
+                prg_urandomm(rand[j], threadID == -1 ? rstates[m] : rstates_thread[m][threadID], mod);
                 temp_int = pow(myID, j + 1);
                 // printf("%i^%i = %i\n", myID, j+1, temp_int);
                 modMul(temp2, rand[j], temp_int); // i^j * rand[j]

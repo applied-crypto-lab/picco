@@ -161,6 +161,8 @@ public:
     // Set the privacy threshold
     void setThreshold(int t);
 
+    void randFieldElement(mpz_t);
+
     // Divide a secret into n shares
     void getShares(mpz_t *, mpz_t);
     void getShares(mpz_t **, mpz_t *, int);
@@ -229,7 +231,6 @@ private:
     mpz_t *lagrangeWeight;
     mpz_t **sharingMatrix;
     int bits;
-    gmp_randstate_t rstate;
 };
 
 // templated subclass, will be fully implemented below because of T's

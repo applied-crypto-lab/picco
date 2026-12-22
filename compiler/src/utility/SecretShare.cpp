@@ -39,22 +39,6 @@ ShamirSS::ShamirSS(int p, int t, mpz_t mod) {
     mpz_set(fieldSize, mod);
     computeSharingMatrix();
     computeLagrangeWeight();
-
-    // reading random bytes to seed
-    uint8_t random_seed[KEYSIZE];
-    FILE *fp = fopen("/dev/urandom", "r");
-    if (fread(random_seed, 1, KEYSIZE, fp) != (KEYSIZE)) {
-        fprintf(stderr, "Could not read random bytes.");
-        exit(1);
-    }
-    fclose(fp);
-
-    mpz_t seed;
-    mpz_init(seed);
-    mpz_import(seed, KEYSIZE, 1, sizeof(random_seed), 0, 0, random_seed);
-    gmp_randinit_default(rstate); // default = mersenne twister
-    gmp_randseed(rstate, seed); // (seed with randomness from OS)
-    mpz_clear(seed);
 }
 
 void ShamirSS::setPeers(int p) {
@@ -72,6 +56,23 @@ void ShamirSS::setThreshold(int t) {
 }
 int ShamirSS::getThreshold() {
     return threshold;
+}
+
+void ShamirSS::randFieldElement(mpz_t result) {
+    static std::vector<unsigned char> buffer(64 * 8 * mpz_size(fieldSize));
+    static size_t position = buffer.size();
+    do {
+        if (position + 8 * mpz_size(fieldSize) > buffer.size()) {
+            if (RAND_bytes(buffer.data(), buffer.size()) != 1) {
+                fprintf(stderr, "Could not read random bytes.");
+                exit(1);
+            }
+            position = 0;
+        }
+        mpz_import(result, mpz_size(fieldSize), -1, 8, 0, 0, &buffer[position]);
+        mpz_fdiv_r_2exp(result, result, mpz_sizeinbase(fieldSize, 2));
+        position += 8 * mpz_size(fieldSize);
+    } while (mpz_cmp(result, fieldSize) >= 0);
 }
 
 // responsible for actually producing shares of a secret
@@ -93,7 +94,7 @@ void ShamirSS::getShares(mpz_t *shares, mpz_t secret) {
         if (degree == 0)
             mpz_set(coefficient, secret);
         else {
-            mpz_urandomm(coefficient, rstate, fieldSize);
+            randFieldElement(coefficient);
             if (degree == threshold && mpz_sgn(coefficient) == 0)
                 mpz_add_ui(coefficient, coefficient, 1);
         }
@@ -115,7 +116,7 @@ void ShamirSS::getShares(mpz_t **shares, mpz_t *secrets, int size) {
             if (degree == 0)
                 mpz_set(coefficient, secrets[i]);
             else {
-                mpz_urandomm(coefficient, rstate, fieldSize);
+                randFieldElement(coefficient);
                 if (degree == threshold && mpz_sgn(coefficient) == 0)
                     mpz_add_ui(coefficient, coefficient, 1);
             }
@@ -441,7 +442,7 @@ std::vector<std::string> ShamirSS::getShares(long long secret) {
         if (degree == 0)
             mpz_set(coefficient, mpzSecret);
         else {
-            mpz_urandomm(coefficient, rstate, fieldSize);
+            randFieldElement(coefficient);
             if (degree == threshold && mpz_sgn(coefficient) == 0)
                 mpz_add_ui(coefficient, coefficient, 1);
         }
