@@ -429,7 +429,7 @@ void SecretShare::getShares(mpz_t *shares, mpz_t secret) {
         if (degree == 0)
             mpz_set(coefficient, secret);
         else {
-            mpz_urandomm(coefficient, rstate, fieldSize);
+            mpz_urandomm(coefficient, rstate_mine, fieldSize);
 
             // the coefficient of the highest degree has to be non-zer to
             //  guarantee that this is a polynomial of degree t
@@ -463,7 +463,7 @@ void SecretShare::getShares(mpz_t **shares, mpz_t *secrets, int size) {
             if (degree == 0)
                 mpz_set(coefficient, secrets[i]);
             else {
-                mpz_urandomm(coefficient, rstate, fieldSize);
+                mpz_urandomm(coefficient, rstate_mine, fieldSize);
 
                 // the most significant coefficient must be non-zero
                 if (degree == (size_t)threshold && mpz_sgn(coefficient) == 0)
