@@ -75,6 +75,8 @@ void	compute_modulus_for_declaration(astspec);
 void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
 void 	compute_modulus_for_private_index(astexpr);
+void 	compute_modulus_for_initializers(astspec, astdecl);
+bool    is_float_literal(const char *);
 int     compare_specs(astspec, int);
 static void need_tmp(int);
 astdecl fix_known_typename(astspec s);
@@ -1123,6 +1125,9 @@ assignment_expression:
 
       //do security check here
       security_check_for_assignment($1, $3);
+      // int = float converts like a cast
+      if($2 == ASS_eq && $1->flag == PRI && $3->type != FUNCCALL)
+          compute_modulus_for_UOP($1, $3);
       if($1->flag == PRI && $3->flag == PRI)
           need_tmp($1->ftype == 1 || $3->ftype == 1);
       $$ = Assignment($1, $2, $3);
@@ -1207,6 +1212,7 @@ declaration:
       global_variables_c_restrict_flag = 0;
       if (checkDecls) add_declaration_links($1, $2, 0);
       	security_check_for_declaration($1, $2);
+      compute_modulus_for_initializers($1, $2);
       $$ = Declaration($1, $2);
       isTypedef = 0;
       set_pointer_flag($1, $2);
@@ -4081,14 +4087,14 @@ void set_bitlength_expr(astexpr e, astexpr e1, astexpr e2)
             // parse_error(-1, "Operands of the same type are expected (use casting or change the variable type).\n"); 
 
 		// }
-		if(e1->ftype == 0) 
+		if(e1->ftype == 0 && e2->ftype == 0) 
 		{
 			if(e1->size >= e2->size) // set the size of e to be the maximum of the sizes of e1 and e2.
 				e->size = e1->size; 
 			else
 				e->size = e2->size; 
 		}
-		else if(e1->ftype == 1)
+		else
 		{
 			if(e1->size >= e2->size) // set the size of e to be the maximum of the sizes of e1 and e2.
 				e->size = e1->size; 
@@ -4156,11 +4162,40 @@ int contains_constant(astexpr e) {
 //     VarEntry_var_list = new_entry;
 // }
 
+/* f + 1 with a float f: the 1 becomes 1.0. Returns 1 if it did */
+static int promote_int_const_to_float(astexpr a, astexpr b) {
+    if (!a || !b) return 0;
+    if (a->type != CONSTVAL) return 0;
+    if (a->ftype != 0) return 0;
+    if (b->ftype != 1) return 0;
+    if (a->flag != PUB) return 0;
+    /* Not next to a public float u, 10.0 would make u * 10 a double */
+    if (b->flag == PRI && a->u.str && !is_float_literal(a->u.str)) {
+        size_t len = strlen(a->u.str);
+        char *text = (char *)malloc(len + 4);
+        snprintf(text, len + 4, "%s.0", a->u.str);
+        a->u.str = text;
+    }
+    a->ftype = 1;
+    a->size = b->size;
+    a->sizeexp = b->sizeexp;
+    return 1;
+}
+
 void set_security_flag_expr(astexpr e, astexpr e1, astexpr e2, int opid){
     //BOP
     if(e2 != NULL && e1 != NULL){
         if (e1->flag != e2->flag && (e1->flag == PRI ? e1 : e2)->ftype == 1 && (opid == BOP_add || opid == BOP_sub || opid == BOP_mul || opid == BOP_div))
             e->ftype = 1; // x * n is a float like n * x
+        int promoted = 0;
+        promoted += promote_int_const_to_float(e1, e2);
+        promoted += promote_int_const_to_float(e2, e1);
+        if (promoted) {
+            /* The result of a comparison stays an int */
+            if (opid == BOP_add || opid == BOP_sub || opid == BOP_mul ||
+                opid == BOP_div || opid == BOP_mod)
+                e->ftype = 1;
+        }
         if(e1->flag == PUB && e2->flag == PUB){
             e->flag = PUB;
             e->index = -1;
@@ -4781,6 +4816,14 @@ void compute_modulus_for_BOP(astexpr e1, astexpr e2, int opid){
             e2->ftype = 0; // int
     }
 
+    // a public int next to a private float becomes a float of the same size
+    if (e1->arraytype == 0 || e2->arraytype == 0) {
+        if (e1->flag == PUB && e1->ftype == 0 && e2->flag == PRI && e2->ftype == 1)
+            e1 = e2;
+        else if (e2->flag == PUB && e2->ftype == 0 && e1->flag == PRI && e1->ftype == 1)
+            e2 = e1;
+    }
+
 	if(e1->ftype == 0 && e2->ftype == 0){ // integer computation
 		int len = fmax(e1->size, e2->size);
 		if(e1->flag == PRI || e2->flag == PRI){
@@ -4907,6 +4950,25 @@ void compute_modulus_for_private_index(astexpr array){
     else if(technique_var == SHAMIR_SS)
         len = 32;
     modulus = fmax(modulus, len + (technique_var == SHAMIR_SS ? SECURITY_PARAMETER + nu : 0));
+}
+
+// private int b = a; with a float a converts like b = a
+void compute_modulus_for_initializers(astspec spec, astdecl decl){
+    if(decl->type == DLIST){
+        compute_modulus_for_initializers(spec, decl->u.next);
+        decl = decl->decl;
+    }
+    if(spec->type == SPECLIST && spec->body->subtype == SPEC_private)
+        spec = spec->u.next;
+    if(decl->type != DINIT || decl->u.expr->type == FUNCCALL || (spec->subtype != SPEC_int && spec->subtype != SPEC_float))
+        return;
+    astexpr target = Constant(strdup("0"));
+    target->ftype = spec->subtype == SPEC_float;
+    target->size = spec->size;
+    target->sizeexp = spec->sizeexp;
+    compute_modulus_for_UOP(target, decl->u.expr);
+    if(target->ftype == 1 && decl->u.expr->flag == PRI)
+        need_tmp(1);
 }
 
 // Compute modulus for unary operations (type casts: FL2INT, FL2FL, INT2FL)
