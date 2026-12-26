@@ -232,7 +232,481 @@ void ast_stmt_jump_show(aststmt tree, branchnode current) {
     fprintf(output, "\n");
 }
 
+/* A batch line with several operations is split into lines with one operation:
+ *   E[i] = A[i]*B[i] + C[i]*D[i]   ->   tmp1[ind] = A[i]*B[i]; tmp2[ind] = C[i]*D[i]; E[i] = tmp1[ind] + tmp2[ind]
+ * A temp has one value per position of the batch. */
+
+#define MAX_DECOMP_TMPS 1000
+#define MAX_BATCH_LEVELS 1000
+
+static int decomp_tmp_counter = 0;            /* number of temps in this batch block */
+static int decomp_free_list[MAX_DECOMP_TMPS]; /* temps that can be used again */
+static int decomp_free_count = 0;
+static int decomp_tmp_ftype[MAX_DECOMP_TMPS]; /* ftype for each decomp temp (0=int, 1=float) */
+static int decomp_tmp_level[MAX_DECOMP_TMPS]; /* batch level of each temp, its counter is the size */
+static int decomp_level = 0;                  /* level of the current statement, same numbers as in ast_batch_iter_tree */
+static int decomp_level_count = 0;
+static int batch_level_has_stmts[MAX_BATCH_LEVELS]; /* tracks which batch nesting levels have direct statements */
+static int batch_level_cond[MAX_BATCH_LEVELS];      /* level of the private condition around each level, 0 if there is none */
+static int cond_level = 0;                          /* level of the private condition around the current statement */
+
+/* Arrays that were assigned by the previous statements of this batch block */
+static symbol *assigned_arrays = NULL;
+static int assigned_count = 0;
+
+/* Number of the _picco_batch_array with the private condition around a batch level.
+ * It has one value per position of the level. The numbers of the if statements are smaller. */
+static int level_cond_array(int level) {
+    return MAX_BATCH_LEVELS + level;
+}
+
+/* 1 if there is a private variable in the expression */
+static int has_private_operand(astexpr tree) {
+    if (tree == NULL) return 0;
+    if (tree->flag == PRI) return 1;
+    return has_private_operand(tree->left) || has_private_operand(tree->right);
+}
+
+/* i in for (i = 0; ..) */
+static symbol loop_var(aststmt loop) {
+    aststmt init = loop->u.iteration.init;
+    astexpr e = init && init->type == EXPRESSION ? init->u.expr : NULL;
+    return e && e->type == ASS && e->left->type == IDENT ? e->left->u.sym : NULL;
+}
+
+/* Loop variables of the batch loops, by level */
+static symbol batch_vars[MAX_BATCH_LEVELS];
+
+/* 1 if a public value is the same for all positions of the batch loop */
+static int is_same_for_all(astexpr e) {
+    if (!e || e->type == CONSTVAL) return 1;
+    if (e->type == IDENT) {
+        for (int level = 1; level <= decomp_level_count; level++)
+            if (batch_vars[level] == e->u.sym) return 0;
+        return 1;
+    }
+    return (e->type == UOP || e->type == BOP) && is_same_for_all(e->left) && is_same_for_all(e->right);
+}
+
+/* Operations that smc_batch has. The others (&&, ||, &, |, ^, %) stay in the expression
+ * and are computed one by one in the index loop. */
+static int is_batch_op(astexpr e) {
+    switch (e->opid) {
+    case BOP_add:
+    case BOP_sub:
+    case BOP_mul:
+    case BOP_div:
+    case BOP_eqeq:
+    case BOP_neq:
+    case BOP_lt:
+    case BOP_gt:
+    case BOP_leq:
+    case BOP_geq:
+    case BOP_shl:
+    case BOP_dot:
+        return 1;
+    case BOP_shr:
+        /* Shifts by different public amounts are done one by one in Shamir */
+        return technique_var != SHAMIR_SS || e->right->flag == PRI || is_same_for_all(e->right);
+    default:
+        return 0;
+    }
+}
+
+/* Skip the parentheses */
+static astexpr unwrap_paren(astexpr e) {
+    while (e && e->type == UOP && e->opid == UOP_paren)
+        e = e->left;
+    return e;
+}
+
+static astexpr in_parens(astexpr e) {
+    astexpr paren = UnaryOperator(UOP_paren, e);
+    paren->flag = e->flag;
+    paren->index = e->index;
+    paren->ftype = e->ftype;
+    paren->size = e->size;
+    paren->sizeexp = e->sizeexp;
+    paren->thread_id = e->thread_id;
+    return paren;
+}
+
+/* Number of the decomp temp in this node, 0 if it is something else */
+static int decomp_tmp_number(astexpr e) {
+    if (e && e->type == ARRAYIDX && e->left->type == IDENT &&
+        strncmp(e->left->u.sym->name, "_picco_decomp_tmp", 17) == 0)
+        return atoi(e->left->u.sym->name + 17);
+    return 0;
+}
+
+/* The operand is read, so its temp (or the temp with its private index) is free */
+static void free_decomp_tmp(astexpr e) {
+    int tmp = decomp_tmp_number(e);
+    if (tmp == 0 && e && is_private_indexed(e))
+        tmp = decomp_tmp_number(e->right);
+    if (tmp > 0)
+        decomp_free_list[decomp_free_count++] = tmp;
+}
+
+static void remember_assigned_array(astexpr left) {
+    while (left && left->type != IDENT)
+        left = left->left;
+    if (left == NULL) return;
+    assigned_arrays = realloc(assigned_arrays, sizeof(symbol) * (assigned_count + 1));
+    assigned_arrays[assigned_count++] = left->u.sym;
+}
+
+static int uses_assigned_array(astexpr e) {
+    if (e == NULL) return 0;
+    if (e->type == IDENT) {
+        for (int i = 0; i < assigned_count; i++)
+            if (assigned_arrays[i] == e->u.sym) return 1;
+        return 0;
+    }
+    if (e->type == CONSTVAL || e->type == STRING) return 0;
+    return uses_assigned_array(e->left) || uses_assigned_array(e->right);
+}
+
+/* Take a freed temp of the same type and level, or a new one */
+static int get_decomp_tmp(int ftype) {
+    for (int i = decomp_free_count - 1; i >= 0; i--) {
+        int tmp = decomp_free_list[i];
+        if (decomp_tmp_ftype[tmp] == ftype && decomp_tmp_level[tmp] == decomp_level) {
+            decomp_free_list[i] = decomp_free_list[--decomp_free_count];
+            return tmp;
+        }
+    }
+    decomp_tmp_counter++;
+    if (decomp_tmp_counter >= MAX_DECOMP_TMPS)
+        exit_error(1, "Too many operations in one batch statement.\n");
+    decomp_tmp_ftype[decomp_tmp_counter] = ftype;
+    decomp_tmp_level[decomp_tmp_counter] = decomp_level;
+    return decomp_tmp_counter;
+}
+
+/* _picco_decomp_tmpN[_picco_indL], for the batch code this is a normal array element */
+static astexpr make_decomp_arrayidx(int tmp, int ftype, int size, int sizeexp) {
+    char name[40];
+    snprintf(name, sizeof(name), "_picco_decomp_tmp%d", tmp);
+    astexpr ident = Identifier(Symbol(name));
+    ident->flag = PRI;
+    ident->ftype = ftype;
+    ident->size = size;
+    ident->sizeexp = sizeexp;
+    ident->arraytype = 1;
+
+    snprintf(name, sizeof(name), "_picco_ind%d", decomp_level);
+    astexpr idx = Identifier(Symbol(name));
+    idx->flag = PUB;
+
+    astexpr arr = ArrayIndex(ident, idx);
+    arr->flag = PRI;
+    arr->ftype = ftype;
+    arr->size = size;
+    arr->sizeexp = sizeexp;
+    arr->arraytype = 0;
+    snprintf(name, sizeof(name), "_picco_batch_counter%d", decomp_level);
+    arr->arraysize = Identifier(Symbol(name));
+    arr->arraysize->flag = PUB;
+    return arr;
+}
+
+/* Add the statement tmp[ind] = e to stmt_list and replace e with the temp */
+static void move_to_decomp_tmp(aststmt *stmt_list, astexpr e) {
+    int tmp = get_decomp_tmp(e->ftype);
+    astexpr right = Astexpr(e->type, NULL, NULL);
+    *right = *e;
+
+    astexpr assign = Assignment(make_decomp_arrayidx(tmp, e->ftype, e->size, e->sizeexp), ASS_eq, right);
+    assign->flag = e->flag;
+    assign->ftype = e->ftype;
+    assign->size = e->size;
+    assign->sizeexp = e->sizeexp;
+    assign->thread_id = e->thread_id;
+
+    aststmt new_stmt = Expression(assign);
+    *stmt_list = (*stmt_list == NULL) ? new_stmt : BlockList(*stmt_list, new_stmt);
+    *e = *make_decomp_arrayidx(tmp, e->ftype, e->size, e->sizeexp);
+}
+
+/* left OP right with the type and the size of e */
+static astexpr make_bop(int opid, astexpr left, astexpr right, astexpr e) {
+    astexpr bop = BinaryOperator(opid, left, right);
+    bop->flag = (left->flag == PRI || right->flag == PRI) ? PRI : PUB;
+    bop->index = left->index;
+    bop->ftype = e->ftype;
+    bop->size = e->size;
+    bop->sizeexp = e->sizeexp;
+    bop->thread_id = e->thread_id;
+    return bop;
+}
+
+static astexpr make_constant(char *value, int ftype) {
+    astexpr c = Constant(strdup(value));
+    c->flag = PUB;
+    c->ftype = ftype;
+    return c;
+}
+
+static void decompose_bop_recursive(aststmt *stmt_list, astexpr expr);
+
+/* The index loop runs before the statements, so a private index that uses an array
+ * assigned by a previous statement has to be computed as a statement too:
+ *   X[i] = ..; R[i] = A[X[i]]   ->  tmp[ind] = X[i]; R[i] = A[tmp[ind]]
+ * For two dimensions the temp is the position in the whole array. */
+static void decompose_private_index(aststmt *stmt_list, astexpr e) {
+    if (e == NULL || e->type != ARRAYIDX || !is_private_indexed(e)) return;
+    int two_dim = e->left->type == ARRAYIDX;
+    if (!uses_assigned_array(e->right) && !(two_dim && uses_assigned_array(e->left->right))) return;
+
+    astexpr index = Astexpr(e->right->type, NULL, NULL);
+    *index = *e->right;
+    if (two_dim) {
+        astexpr row = UnaryOperator(UOP_paren, e->left->right);
+        row->flag = e->left->right->flag;
+        astexpr length = UnaryOperator(UOP_paren, e->left->left->arraysize);
+        length->flag = PUB;
+        astexpr col = UnaryOperator(UOP_paren, index);
+        col->flag = index->flag;
+        astexpr type = e->right->flag == PRI ? e->right : e->left->right;
+        index = make_bop(BOP_add, make_bop(BOP_mul, row, length, type), col, type);
+        e->left->right = make_constant("0", 0);
+    }
+    decompose_bop_recursive(stmt_list, index);
+    if (decomp_tmp_number(index) == 0)
+        move_to_decomp_tmp(stmt_list, index);
+    e->right = index;
+}
+
+/* An operand that is not an array element is computed in the index loop, before the statements */
+static void check_operand(astexpr e) {
+    if (e && e->flag == PRI && e->type != ARRAYIDX && uses_assigned_array(e))
+        exit_error(1, "(%s, line %d)\n\tA private value that was computed by a previous line of the same batch loop is used in an operation that has no batch version. Put this line in a separate loop.\n", e->file->name, e->l);
+}
+
+/* For @ smc_batch takes rows of 2-D arrays, so a whole array B is given as row 0 of &B */
+static astexpr array_as_row(astexpr e) {
+    e = unwrap_paren(e);
+    if (e->type == ARRAYIDX) return e;
+    str name = Str("&");
+    ast_expr_print(name, e);
+    astexpr table = Identifier(Symbol(str_string(name)));
+    table->flag = e->flag;
+    astexpr row = ArrayIndex(table, make_constant("0", 0));
+    row->flag = e->flag;
+    row->ftype = e->ftype;
+    row->size = e->size;
+    row->sizeexp = e->sizeexp;
+    row->arraytype = e->arraytype;
+    row->arraysize = e->arraysize;
+    row->thread_id = e->thread_id;
+    str_free(name);
+    return row;
+}
+
+static void decompose_operands(aststmt *stmt_list, astexpr expr) {
+    if (expr->opid == BOP_dot) {
+        expr->left = array_as_row(expr->left);
+        expr->right = array_as_row(expr->right);
+    }
+    decompose_bop_recursive(stmt_list, expr->left);
+    decompose_bop_recursive(stmt_list, expr->right);
+    check_operand(expr->left);
+    check_operand(expr->right);
+}
+
+/* Each operation inside expr becomes a statement tmp = left OP right in stmt_list, and the temp takes its place */
+static void decompose_bop_recursive(aststmt *stmt_list, astexpr expr) {
+    if (!expr) return;
+    if (expr->type == UOP && expr->opid == UOP_paren) {
+        decompose_bop_recursive(stmt_list, expr->left);
+        /* (A[i]) and (tmp[ind]) are the same as without the parentheses */
+        if (expr->left && expr->left->type == ARRAYIDX)
+            *expr = *expr->left;
+        return;
+    }
+    if (expr->type == ARRAYIDX) {
+        decompose_private_index(stmt_list, expr);
+        return;
+    }
+    if (expr->type != BOP || !is_batch_op(expr)) return;
+    /* Skip public BOPs, they need no batch */
+    if (!has_private_operand(expr)) return;
+
+    decompose_operands(stmt_list, expr);
+    /* The operands are read before the result is written, so their temps can be
+     * used for the result: A*B+C*D+E*F+G*H needs two temps. */
+    free_decomp_tmp(expr->right);
+    free_decomp_tmp(expr->left);
+    move_to_decomp_tmp(stmt_list, expr);
+}
+
+/* Split the right side of an assignment into single operations. Adds the
+ * statements for the temps to stmt_list and leaves one operation in tree:
+ *   E[i] = A[i]*B[i] + C[i]   ->  E[i] = tmp[ind] + C[i]
+ *   E[i] += A[i]*B[i]         ->  E[i] += tmp[ind] */
+static void decompose_assignment(aststmt *stmt_list, astexpr tree) {
+    astexpr rhs = unwrap_paren(tree->right);
+    decompose_private_index(stmt_list, tree->left);
+    /* E[i] += (private int)i is the same as E[i] += i */
+    if (tree->opid != ASS_eq && rhs->type == CASTEXPR && rhs->left->flag == PUB) {
+        rhs->left->ftype = rhs->ftype;
+        rhs = rhs->left;
+    }
+    /* a[i] & b[i] has no batch version. In parentheses it is computed in the index loop */
+    if (rhs->type == BOP && !is_batch_op(rhs) && has_private_operand(rhs))
+        rhs = in_parens(rhs);
+    tree->right = rhs;
+    /* R[i] = F[i] with a float F is the same as R[i] = (private int)F[i] */
+    if (tree->opid == ASS_eq && rhs->flag == PRI && rhs->ftype != tree->left->ftype) {
+        decompose_bop_recursive(stmt_list, rhs);
+        check_operand(rhs);
+        tree->right = Astexpr(CASTEXPR, rhs, NULL);
+        tree->right->flag = PRI;
+        tree->right->ftype = tree->left->ftype;
+        tree->right->size = tree->left->size;
+        tree->right->sizeexp = tree->left->sizeexp;
+        tree->right->thread_id = rhs->thread_id;
+        return;
+    }
+    /* In C++ a 2-D array of ints has the type of a 1-D array of floats, so U[i][j] = F[i] > 1.0 needs a temp */
+    int int_table = tree->left->ftype == 0 && tree->left->left->type == ARRAYIDX && !is_private_indexed(tree->left);
+    if (rhs->type == BOP && is_batch_op(rhs) && has_private_operand(rhs)) {
+        if (tree->opid != ASS_eq || (int_table && (rhs->left->ftype == 1 || rhs->right->ftype == 1)))
+            decompose_bop_recursive(stmt_list, rhs);
+        else
+            decompose_operands(stmt_list, rhs);
+    } else if (rhs->type == ARRAYIDX)
+        decompose_private_index(stmt_list, rhs);
+    else if (tree->opid == ASS_eq && rhs->type == CASTEXPR && rhs->left->type == ARRAYIDX)
+        decompose_private_index(stmt_list, rhs->left);
+    else
+        check_operand(rhs);
+}
+
+/* The last operation of an assignment is done, so its temps are free again */
+static void free_assignment_tmps(astexpr tree) {
+    free_decomp_tmp(tree->left);
+    free_decomp_tmp(tree->right);
+    if (tree->right->type == BOP) {
+        free_decomp_tmp(tree->right->left);
+        free_decomp_tmp(tree->right->right);
+    }
+}
+
+static int next_decomp_level() {
+    if (++decomp_level_count >= MAX_BATCH_LEVELS)
+        exit_error(1, "Too many loops in one batch statement.\n");
+    return decomp_level_count;
+}
+
+static int is_assignment(aststmt tree) {
+    return tree && tree->type == EXPRESSION && tree->u.expr && tree->u.expr->type == ASS;
+}
+
+static void remember_assigned_arrays(aststmt tree) {
+    if (!tree) return;
+    if (tree->type == STATEMENTLIST) remember_assigned_arrays(tree->u.next);
+    if (tree->type == SELECTION) remember_assigned_arrays(tree->u.selection.elsebody);
+    if (is_assignment(tree)) remember_assigned_array(tree->u.expr->left);
+    remember_assigned_arrays(tree->body);
+}
+
+/* The batch code has nothing for other statements and would leave them out */
+static void not_in_batch(aststmt tree) {
+    exit_error(1, "(%s, line %d)\n\tOnly assignments to array elements, if and for (;;) [ ] can be used in a batch loop.\n", tree->file->name, tree->l);
+}
+
+/* Split all lines of the batch loop. The temps are computed right before the line that needs them */
+static void preprocess_batch_multi_op(aststmt tree) {
+    if (!tree) return;
+    switch (tree->type) {
+    case COMPOUND:
+        preprocess_batch_multi_op(tree->body);
+        break;
+    case STATEMENTLIST:
+        preprocess_batch_multi_op(tree->u.next);
+        preprocess_batch_multi_op(tree->body);
+        break;
+    case BATCH: {
+        int outer_level = decomp_level;
+        decomp_level = next_decomp_level();
+        batch_vars[decomp_level] = loop_var(tree);
+        preprocess_batch_multi_op(tree->body);
+        decomp_level = outer_level;
+        break;
+    }
+    case SELECTION: {
+        aststmt branch[2] = {tree->body, tree->u.selection.elsebody};
+        int outer_level = decomp_level;
+        int is_private = tree->u.selection.cond->flag == PRI;
+        aststmt stmt_list = NULL;
+        if (is_private) {
+            /* The operations inside the condition are done before it */
+            astexpr cond = unwrap_paren(tree->u.selection.cond);
+            /* a[i] && b[i] has no batch version. With + 0 it is computed in the index loop */
+            if (cond->type == BOP && !is_batch_op(cond))
+                cond = make_bop(BOP_add, in_parens(cond), make_constant("0", 0), cond);
+            tree->u.selection.cond = cond;
+            if (cond->type == BOP && is_batch_op(cond)) {
+                decompose_operands(&stmt_list, cond);
+                free_decomp_tmp(cond->left);
+                free_decomp_tmp(cond->right);
+            }
+        }
+        int before = assigned_count;
+        for (int b = 0; b < 2; b++) {
+            if (branch[b] == NULL) continue;
+            /* Each branch of a public condition is a level of its own */
+            if (!is_private) decomp_level = next_decomp_level();
+            preprocess_batch_multi_op(branch[b]);
+            if (b == 0) assigned_count = before; /* the else does not see what the if assigned */
+        }
+        remember_assigned_arrays(tree->body);
+        decomp_level = outer_level;
+        if (stmt_list != NULL) {
+            /* SELECTION -> COMPOUND(temps, SELECTION) */
+            aststmt selection = Statement(SELECTION, tree->subtype, tree->body);
+            selection->u.selection.cond = tree->u.selection.cond;
+            selection->u.selection.elsebody = tree->u.selection.elsebody;
+            tree->type = COMPOUND;
+            tree->subtype = 0;
+            tree->body = BlockList(stmt_list, selection);
+        }
+        break;
+    }
+    case EXPRESSION:
+        if (!is_assignment(tree) || tree->u.expr->left->type != ARRAYIDX)
+            not_in_batch(tree);
+        else {
+            aststmt stmt_list = NULL;
+            decompose_assignment(&stmt_list, tree->u.expr);
+            free_assignment_tmps(tree->u.expr);
+            remember_assigned_array(tree->u.expr->left);
+            if (stmt_list != NULL) {
+                /* EXPRESSION -> COMPOUND(temps, EXPRESSION) */
+                aststmt last = Expression(tree->u.expr);
+                tree->type = COMPOUND;
+                tree->subtype = 0;
+                tree->body = BlockList(stmt_list, last);
+                tree->u.expr = NULL;
+            }
+        }
+        break;
+    default:
+        not_in_batch(tree);
+    }
+}
+
 void ast_stmt_batch_show(aststmt tree, branchnode current) {
+    /* Split the lines with several operations first */
+    decomp_tmp_counter = 0; /* reset for each batch block */
+    decomp_free_count = 0;
+    decomp_level = 0;
+    decomp_level_count = 0;
+    assigned_count = 0;
+    preprocess_batch_multi_op(tree);
+
     int batch_index = 0;
     int statement_index = 0;
     int narray_element_index = 0;
@@ -240,6 +714,7 @@ void ast_stmt_batch_show(aststmt tree, branchnode current) {
     int private_selection_index = 0;
     batch_stack = control_sequence_stack_new();
     private_selection_stack = control_sequence_stack_new();
+    memset(batch_level_has_stmts, 0, sizeof(batch_level_has_stmts));
     ast_batch_iter_tree(tree, &batch_index, &statement_index, &private_selection_index);
     fprintf(output, "{\n");
     indlev++;
@@ -248,7 +723,43 @@ void ast_stmt_batch_show(aststmt tree, branchnode current) {
     ast_batch_declare_counter(tree, "_picco_ind", batch_index, current);
     batch_index = 0;
     ast_batch_compute_counter(tree, &batch_index, current);
-    ast_batch_allocate_counter();
+    ast_batch_allocate_counter(batch_index);
+
+    /* The temps, one value per position of their batch level */
+    for (int tmp = 1; tmp <= decomp_tmp_counter; tmp++) {
+        indent();
+        if (decomp_tmp_ftype[tmp] == 0) {
+            fprintf(output, "priv_int* _picco_decomp_tmp%d = (priv_int*)malloc(sizeof(priv_int) * _picco_batch_counter%d);\n", tmp, decomp_tmp_level[tmp]);
+            indent();
+            fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", decomp_tmp_level[tmp]);
+            indlev++;
+            indent();
+            if (technique_var == SHAMIR_SS)
+                fprintf(output, "ss_init(_picco_decomp_tmp%d[_picco_i]);\n", tmp);
+            else if (technique_var == REPLICATED_SS)
+                fprintf(output, "ss_init(_picco_decomp_tmp%d[_picco_i], __s->getNumShares());\n", tmp);
+            indlev--;
+        } else {
+            fprintf(output, "priv_int** _picco_decomp_tmp%d = (priv_int**)malloc(sizeof(priv_int*) * _picco_batch_counter%d);\n", tmp, decomp_tmp_level[tmp]);
+            indent();
+            fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++) {\n", decomp_tmp_level[tmp]);
+            indlev++;
+            indent();
+            fprintf(output, "_picco_decomp_tmp%d[_picco_i] = (priv_int*)malloc(sizeof(priv_int) * 4);\n", tmp);
+            indent();
+            fprintf(output, "for (int _picco_j = 0; _picco_j < 4; _picco_j++)\n");
+            indlev++;
+            indent();
+            if (technique_var == SHAMIR_SS)
+                fprintf(output, "ss_init(_picco_decomp_tmp%d[_picco_i][_picco_j]);\n", tmp);
+            else if (technique_var == REPLICATED_SS)
+                fprintf(output, "ss_init(_picco_decomp_tmp%d[_picco_i][_picco_j], __s->getNumShares());\n", tmp);
+            indlev -= 2;
+            indent();
+            fprintf(output, "}\n");
+        }
+    }
+
     // create an array for holding the variables in the expression
     batch_index = 0;
     ast_batch_declare_array_for_narrayelement(tree, &narray_element_index, &private_index, &batch_index);
@@ -267,14 +778,78 @@ void ast_stmt_batch_show(aststmt tree, branchnode current) {
     private_index = 0;
     ast_batch_compute_stmt(tree, &batch_index, &statement_index, &private_selection_index, &narray_element_index, &private_index, current);
     ast_batch_clear_counter(private_selection_index, narray_element_index, delete_tmp_array);
+
+    /* Free the temps */
+    for (int tmp = 1; tmp <= decomp_tmp_counter; tmp++) {
+        indent();
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++) {\n", decomp_tmp_level[tmp]);
+        indlev++;
+        indent();
+        if (decomp_tmp_ftype[tmp] == 0)
+            fprintf(output, "ss_clear(_picco_decomp_tmp%d[_picco_i]);\n", tmp);
+        else {
+            fprintf(output, "for (int _picco_j = 0; _picco_j < 4; _picco_j++)\n");
+            indlev++;
+            indent();
+            fprintf(output, "ss_clear(_picco_decomp_tmp%d[_picco_i][_picco_j]);\n", tmp);
+            indlev--;
+            indent();
+            fprintf(output, "free(_picco_decomp_tmp%d[_picco_i]);\n", tmp);
+        }
+        indlev--;
+        indent();
+        fprintf(output, "}\n");
+        indent();
+        fprintf(output, "free(_picco_decomp_tmp%d);\n", tmp);
+    }
+
     indlev--;
     indent();
     fprintf(output, "}\n");
     batch_statement_popAll(bss);
 }
 
+/* The statements of one batch level: a loop, or a branch of a public condition.
+ * If a private condition is outside the level, copy it for each position of the level, because
+ * the number of positions inside can be different for each position outside. */
+static void ast_batch_compute_level(aststmt body, int *batch_index, int *statement_index, int *private_selection_index, int *narray_element_index, int *private_index, branchnode current) {
+    (*batch_index)++;
+    int level = *batch_index;
+    int cond = level_cond_array(level);
+    branchnode node = current;
+    control_sequence_push(level, batch_stack);
+    if (batch_level_cond[level] > 0) {
+        indent();
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", level);
+        indlev++;
+        indent();
+        fprintf(output, "__s->smc_set(_picco_batch_array%d[_picco_batch_cond_index%d[_picco_i]], _picco_batch_array%d[_picco_i], 1, 1, \"int\", -1);\n", private_selection_stack->head->index, level, cond);
+        indlev--;
+        control_sequence_push(cond, private_selection_stack);
+        private_selection_stack->head->batch_index = level;
+        node = if_branchnode_insert(current, NULL, 0, cond, -1, 0, 0);
+    }
+    ast_batch_compute_stmt(body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, node);
+    if (batch_level_cond[level] > 0) {
+        if_branchtree_remove(current, node);
+        control_sequence_pop(private_selection_stack);
+        indent();
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", level);
+        indlev++;
+        indent();
+        fprintf(output, "ss_clear(_picco_batch_array%d[_picco_i]);\n", cond);
+        indlev--;
+        indent();
+        fprintf(output, "free(_picco_batch_array%d);\n", cond);
+        indent();
+        fprintf(output, "free(_picco_batch_cond_index%d);\n", level);
+    }
+    control_sequence_pop(batch_stack);
+}
+
 void ast_batch_compute_stmt(aststmt tree, int *batch_index, int *statement_index, int *private_selection_index, int *narray_element_index, int *private_index, branchnode current) {
     int tmp_index = 0;
+    if (!tree) return;
     switch (tree->type) {
     case COMPOUND:
         ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
@@ -284,30 +859,20 @@ void ast_batch_compute_stmt(aststmt tree, int *batch_index, int *statement_index
         ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
         break;
     case BATCH:
-        (*batch_index)++;
-        control_sequence_push(*batch_index, batch_stack);
-        ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
-        control_sequence_pop(batch_stack);
+        ast_batch_compute_level(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
         break;
     case ITERATION:
         ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
         break;
     case SELECTION:
         if (tree->u.selection.cond->flag == PUB) {
-            (*batch_index)++;
-            control_sequence_push(*batch_index, batch_stack);
-            ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
-            control_sequence_pop(batch_stack);
-            if (tree->u.selection.elsebody) {
-                (*batch_index)++;
-                control_sequence_push(*batch_index, batch_stack);
-                ast_batch_compute_stmt(tree->u.selection.elsebody, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
-                control_sequence_pop(batch_stack);
-            }
+            ast_batch_compute_level(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
+            if (tree->u.selection.elsebody)
+                ast_batch_compute_level(tree->u.selection.elsebody, batch_index, statement_index, private_selection_index, narray_element_index, private_index, current);
         }
 
         if (tree->u.selection.cond->flag == PRI) {
-            int batch_value = *batch_index;
+            int batch_value = batch_stack->head->index;
             (*private_selection_index)++;
             tmp_index = *private_selection_index;
             (*statement_index)++;
@@ -316,6 +881,8 @@ void ast_batch_compute_stmt(aststmt tree, int *batch_index, int *statement_index
             branchnode left = NULL;
             left = if_branchnode_insert(current, NULL, 0, *private_selection_index, -1, 0, 0);
             ast_batch_print_stmt(Expression(tree->u.selection.cond), batch_stack->head->index, *statement_index, narray_element_index, private_index, left);
+            indent();
+            fprintf(output, "free(_picco_batch_index_array%d);\n", *statement_index);
             ast_batch_compute_stmt(tree->body, batch_index, statement_index, private_selection_index, narray_element_index, private_index, left);
             if_branchtree_remove(current, left);
             control_sequence_pop(private_selection_stack);
@@ -328,6 +895,8 @@ void ast_batch_compute_stmt(aststmt tree, int *batch_index, int *statement_index
                 branchnode right = NULL;
                 right = if_branchnode_insert(current, NULL, 1, *private_selection_index, tmp_index, 0, 0);
                 ast_batch_print_stmt(Expression(tree->u.selection.cond), batch_stack->head->index, *statement_index, narray_element_index, private_index, right);
+                indent();
+                fprintf(output, "free(_picco_batch_index_array%d);\n", *statement_index);
                 ast_batch_compute_stmt(tree->u.selection.elsebody, batch_index, statement_index, private_selection_index, narray_element_index, private_index, right);
                 if_branchtree_remove(current, right);
                 control_sequence_pop(private_selection_stack);
@@ -338,6 +907,9 @@ void ast_batch_compute_stmt(aststmt tree, int *batch_index, int *statement_index
         if (tree->u.expr->type == ASS) {
             (*statement_index)++;
             ast_batch_print_stmt(tree, batch_stack->head->index, *statement_index, narray_element_index, private_index, current);
+            /* Free the index array right after its smc_batch call */
+            indent();
+            fprintf(output, "free(_picco_batch_index_array%d);\n", *statement_index);
         }
         break;
     default:
@@ -434,6 +1006,15 @@ void ast_print_private_indexed_stmt(astexpr tree, char *input_index, char *outpu
     str_free(arraysize2);
 }
 
+/* Name of the array with the positions of a privately indexed element */
+static void private_index_array(char *name, astexpr tree, int private_index) {
+    int tmp = decomp_tmp_number(tree->right);
+    if (tmp > 0)
+        sprintf(name, "_picco_decomp_tmp%d", tmp);
+    else
+        sprintf(name, "_picco_private_indexed_inputarray%d", private_index);
+}
+
 void ast_batch_print_stmt_operator(str op, int batch_index, int *private_index, astexpr tree) {
 
     if (!is_private_indexed(tree)) {
@@ -449,7 +1030,7 @@ void ast_batch_print_stmt_operator(str op, int batch_index, int *private_index, 
         char *name1 = (char *)malloc(sizeof(char) * buffer_size);
         char *name2 = (char *)malloc(sizeof(char) * buffer_size);
 
-        sprintf(name1, "_picco_private_indexed_inputarray%d", *private_index);
+        private_index_array(name1, tree, *private_index);
         sprintf(name2, "_picco_private_indexed_outputarray%d", *private_index);
 
         astexpr e0 = String(name2);
@@ -510,14 +1091,15 @@ void ast_batch_print_stmt_BOP(astexpr tree, int batch_index, int *narray_element
     }
 }
 
+static int is_private_element(astexpr e) {
+    return e->type == ARRAYIDX && e->flag == PRI;
+}
+
+/* without a private array element the value is computed before the batch, and the batch only stores it */
 int ast_compute_expression_type(astexpr tree) {
-    if (tree->type == ASS && tree->right->type == BOP) {
-        if (tree->left->ftype == 1 || tree->right->left->ftype == 1 || tree->right->right->ftype == 1)
-            return 1;
-        else
-            return 0;
-    } else if (tree->type == BOP) {
-        if (tree->left->ftype == 1 || tree->right->ftype == 1)
+    astexpr op = tree->type == ASS ? tree->right : tree;
+    if (op->type == BOP && (is_private_element(op->left) || is_private_element(op->right))) {
+        if ((tree->type == ASS && tree->left->ftype == 1) || op->left->ftype == 1 || op->right->ftype == 1)
             return 1;
         else
             return 0;
@@ -578,9 +1160,6 @@ void ast_compute_var_size(astexpr tree, char *var_size) {
         alen_exp = tree->left->sizeexp;
         blen_sig = tree->right->size;
         blen_exp = tree->right->sizeexp;
-        if (tree->type == BOP)
-            if (tree->left->ftype == 1 || tree->right->ftype == 1)
-                ftype = 1;
     }
     if (tree->type == ASS) {
         resultlen_sig = tree->left->size;
@@ -621,8 +1200,10 @@ void ast_batch_print_stmt(aststmt tree, int batch_index, int statement_index, in
         private_selection_index = private_selection_stack->head->index;
         count = private_selection_stack->head->batch_index;
     }
-    // the batch stmt is not surrounded by any private conditions
-    if (private_selection_index == 0 && if_branchnode_height(current) == 0) {
+    // the batch stmt is not surrounded by any private conditions, or it computes a decomp temp:
+    // the condition is applied once, when the last operation is stored
+    if ((private_selection_index == 0 && if_branchnode_height(current) == 0) ||
+        (tree->u.expr->type == ASS && decomp_tmp_number(tree->u.expr->left) > 0)) {
         sprintf(buf1, "NULL");
         sprintf(buf2, "NULL");
         sprintf(buf3, "-1");
@@ -646,6 +1227,11 @@ void ast_batch_print_stmt(aststmt tree, int batch_index, int statement_index, in
         sprintf(type, "float");
     else
         sprintf(type, "int");
+
+    /* the protocols do not work for an empty batch */
+    indent();
+    fprintf(output, "if (_picco_batch_counter%d > 0) {\n", batch_index);
+    indlev++;
 
     if (tree->u.expr->type == ASS && tree->u.expr->opid == ASS_eq) {
         // for smc_set
@@ -749,7 +1335,7 @@ void ast_batch_print_stmt(aststmt tree, int batch_index, int statement_index, in
         if (is_private_indexed(tree->u.expr->left)) {
             char *input_index = (char *)malloc(sizeof(char) * buffer_size);
             char *output_result = (char *)malloc(sizeof(char) * buffer_size);
-            sprintf(input_index, "_picco_private_indexed_inputarray%d", privindex);
+            private_index_array(input_index, tree->u.expr->left, privindex);
             sprintf(output_result, "_picco_private_indexed_outputarray%d", privindex);
             ast_print_private_indexed_stmt_write(tree->u.expr->left, input_index, output_result, batch_index, tree->u.expr->opid, buf1, buf2, buf3);
             fprintf(output, ";\n");
@@ -757,6 +1343,9 @@ void ast_batch_print_stmt(aststmt tree, int batch_index, int statement_index, in
             free(output_result);
         }
     }
+    indlev--;
+    indent();
+    fprintf(output, "}\n");
     free(buf1);
     free(buf2);
     free(buf3);
@@ -825,9 +1414,12 @@ void ast_batch_print_private_condition(aststmt tree, int *narray_element_index, 
     else
         sprintf(leftop_name, " %s ", str_string(leftop));
 
-    if (!strcmp(str_string(rightop), ""))
-        sprintf(rightop_name, "_picco_private_indexed_outputarray%d", *private_index);
-    else
+    if (!strcmp(str_string(rightop), "")) {
+        /* no array element in the condition: its value is already in leftop */
+        strcpy(rightop_name, leftop_name);
+        str_truncate(rightdim);
+        str_printf(rightdim, "-1");
+    } else
         sprintf(rightop_name, " %s ", str_string(rightop));
 
     if (current->key == 0)
@@ -1072,7 +1664,7 @@ void ast_batch_print_index(aststmt tree, int batch_index, int statement_index, i
     if (tree->u.expr->type == ASS) {
         ast_batch_print_index_operator(assignop, tree->u.expr->left, batch_index, private_index);
         // right operator is public
-        if (tree->u.expr->right->flag == PUB || (tree->u.expr->right->type == CASTEXPR && tree->u.expr->right->left->flag == PUB)) {
+        if (tree->u.expr->opid == ASS_eq && (tree->u.expr->right->flag == PUB || (tree->u.expr->right->type == CASTEXPR && tree->u.expr->right->left->flag == PUB))) {
             astexpr tree1 = tree->u.expr->right->flag == PUB ? tree->u.expr->right : tree->u.expr->right->left;
             delete_tmp_array[3 * (*narray_element_index)] = PUB;
             delete_tmp_array[3 * (*narray_element_index) + 1] = tree1->ftype;
@@ -1084,7 +1676,7 @@ void ast_batch_print_index(aststmt tree, int batch_index, int statement_index, i
             fprintf(output, ";\n");
             indent();
             fprintf(output, "_picco_batch_index_array%d[3*_picco_ind%d] = _picco_ind%d;\n", statement_index, batch_index, batch_index);
-        } else if (tree->u.expr->right->flag == PRI) {
+        } else if (tree->u.expr->right->flag == PRI || tree->u.expr->opid != ASS_eq) {
             if (tree->u.expr->right->type != BOP && tree->u.expr->opid == ASS_eq) {
                 astexpr tree1 = tree->u.expr->right->type == CASTEXPR ? tree->u.expr->right->left : tree->u.expr->right;
                 if (tree1->type == ARRAYIDX)
@@ -1113,6 +1705,9 @@ void ast_batch_print_index(aststmt tree, int batch_index, int statement_index, i
             } else if (tree->u.expr->opid != ASS_eq) {
                 astexpr e = BinaryOperator(BOP_add, tree->u.expr->left, tree->u.expr->right);
                 ast_batch_print_index_BOP(e, narray_element_index, statement_index, batch_index, leftop, rightop, private_index);
+                /* the result has the position of the left operand: A[j++] += 1 changes j once */
+                str_truncate(assignop);
+                str_printf(assignop, "_picco_batch_index_array%d[3*_picco_ind%d]", statement_index, batch_index);
             } else if (tree->u.expr->right->type == BOP)
                 ast_batch_print_index_BOP(tree->u.expr->right, narray_element_index, statement_index, batch_index, leftop, rightop, private_index);
         }
@@ -1155,8 +1750,16 @@ void ast_batch_print_prefix_index(aststmt tree, int *batch_index, int *statement
     fprintf(output, "{\n");
     indlev++;
     ast_batch_compute_index(tree, batch_index, statement_index, narray_element_index, delete_tmp_array, private_index);
-    indent();
-    fprintf(output, "_picco_ind%d++;\n", batch_stack->head->index);
+    /* A level without lines of its own has no _picco_ind */
+    if (batch_level_has_stmts[batch_stack->head->index]) {
+        int level = batch_stack->head->index;
+        if (batch_level_cond[level] > 0) {
+            indent();
+            fprintf(output, "_picco_batch_cond_index%d[_picco_ind%d] = _picco_ind%d;\n", level, level, batch_level_cond[level]);
+        }
+        indent();
+        fprintf(output, "_picco_ind%d++;\n", level);
+    }
     indlev--;
     indent();
     fprintf(output, "}\n");
@@ -1165,6 +1768,7 @@ void ast_batch_print_prefix_index(aststmt tree, int *batch_index, int *statement
 }
 
 void ast_batch_compute_index(aststmt tree, int *batch_index, int *statement_index, int *narray_element_index, int *delete_tmp_array, int *private_index) {
+    if (!tree) return;
     switch (tree->type) {
     case COMPOUND:
         ast_batch_compute_index(tree->body, batch_index, statement_index, narray_element_index, delete_tmp_array, private_index);
@@ -1217,9 +1821,26 @@ void ast_batch_compute_index(aststmt tree, int *batch_index, int *statement_inde
 }
 
 // allocate the memory for each batch statement
-void ast_batch_allocate_counter() {
+void ast_batch_allocate_counter(int levels) {
     batch_statement tmp = bss->head;
     int size = 0;
+    for (int level = 1; level <= levels; level++) {
+        if (batch_level_cond[level] == 0) continue;
+        int cond = level_cond_array(level);
+        indent();
+        fprintf(output, "int* _picco_batch_cond_index%d = (int*)malloc(sizeof(int) * _picco_batch_counter%d);\n", level, level);
+        indent();
+        fprintf(output, "priv_int* _picco_batch_array%d = (priv_int*)malloc(sizeof(priv_int) * _picco_batch_counter%d);\n", cond, level);
+        indent();
+        fprintf(output, "for (int _picco_i = 0; _picco_i < _picco_batch_counter%d; _picco_i++)\n", level);
+        indlev++;
+        indent();
+        if (technique_var == SHAMIR_SS)
+            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i]);\n", cond);
+        else if (technique_var == REPLICATED_SS)
+            fprintf(output, "ss_init(_picco_batch_array%d[_picco_i], __s->getNumShares());\n", cond);
+        indlev--;
+    }
     while (tmp != NULL) {
         indent();
         fprintf(output, "int* _picco_batch_index_array%d = (int*)malloc(sizeof(int) * 3 * _picco_batch_counter%d);\n", tmp->statement_index, tmp->batch_index);
@@ -1256,9 +1877,8 @@ void ast_batch_clear_counter(int private_selection_index, int narray_element_ind
     fprintf(output, "\n");
     batch_statement tmp = bss->head;
     int size = 0, index = 0;
+    /* The index arrays are already freed in ast_batch_compute_stmt */
     while (tmp != NULL) {
-        indent();
-        fprintf(output, "free(_picco_batch_index_array%d);\n", tmp->statement_index);
         if (tmp->flag == 1)
             size++;
         tmp = tmp->next;
@@ -1328,8 +1948,10 @@ void ast_batch_clear_counter(int private_selection_index, int narray_element_ind
 
 void ast_batch_declare_counter(aststmt tree, char *name, int batch_index, branchnode current) {
     // declare the counter variables.
+    // Not for levels without lines of their own.
     char *buf = (char *)malloc(sizeof(char) * buffer_size);
     for (ind = 1; ind <= batch_index; ind++) {
+        if (!batch_level_has_stmts[ind]) continue;
         sprintf(buf, "%s%d", name, ind);
         astspec qualifier = Declspec(SPEC_public, 0);
         astspec specifier = Declspec(SPEC_int, 0);
@@ -1351,12 +1973,14 @@ void ast_batch_print_counter(aststmt tree, branchnode current, int *batch_index)
     (*batch_index)++;
     fprintf(output, "{\n");
     indlev++;
-    indent();
     sprintf(buf, "_picco_batch_counter%d", *batch_index);
     astexpr e = PreOperator(Identifier(Symbol(buf)), UOP_inc);
     e->flag = PUB;
     aststmt s = Expression(e);
-    ast_stmt_show(s, current);
+    if (batch_level_has_stmts[*batch_index]) {
+        indent();
+        ast_stmt_show(s, current);
+    }
     ast_batch_compute_counter(tree, batch_index, current);
     ast_stmt_free(s);
     indlev--;
@@ -1367,6 +1991,7 @@ void ast_batch_print_counter(aststmt tree, branchnode current, int *batch_index)
 }
 
 void ast_batch_compute_counter(aststmt tree, int *batch_index, branchnode current) {
+    if (!tree) return;
     switch (tree->type) {
     case COMPOUND:
         ast_batch_compute_counter(tree->body, batch_index, current);
@@ -1564,7 +2189,15 @@ int is_private_indexed(astexpr tree) {
         return 0;
 }
 
+/* i in F[i] + i: the batch operations on floats take public floats */
+static void use_as_float(astexpr operand, astexpr element) {
+    if (operand->flag == PUB && is_private_element(element) && element->ftype == 1)
+        operand->ftype = 1;
+}
+
 void ast_batch_declare_array_for_narrayelement_BOP(astexpr tree, int batch_index, int *narray_element_index, int *private_index) {
+    use_as_float(tree->left, tree->right);
+    use_as_float(tree->right, tree->left);
 
     if ((tree->left->type == ARRAYIDX && tree->left->flag == PRI) && (tree->right->type == ARRAYIDX && tree->right->flag == PRI)) {
         if (is_private_indexed(tree->left)) {
@@ -1603,6 +2236,7 @@ void ast_batch_declare_array_for_narrayelement_BOP(astexpr tree, int batch_index
 
 void ast_batch_declare_array_for_narrayelement(aststmt tree, int *narray_element_index, int *private_index, int *batch_index) {
     // get the statement information
+    if (!tree) return;
     switch (tree->type) {
     case COMPOUND:
         ast_batch_declare_array_for_narrayelement(tree->body, narray_element_index, private_index, batch_index);
@@ -1651,6 +2285,9 @@ void ast_batch_declare_array_for_narrayelement(aststmt tree, int *narray_element
             if (tree->u.expr->right->flag == PUB || (tree->u.expr->right->type == CASTEXPR && tree->u.expr->right->left->flag == PUB)) {
                 (*narray_element_index)++;
                 astexpr tree1 = tree->u.expr->right->flag == PUB ? tree->u.expr->right : tree->u.expr->right->left;
+                // 1.5 and 0.5 * i have no type of their own
+                if (tree->u.expr->right->flag == PUB && (tree->u.expr->left->ftype == 1 || tree->u.expr->opid == ASS_eq))
+                    tree1->ftype = tree->u.expr->left->ftype;
                 ast_batch_allocate_array_for_narrayelement(tree1, batch_stack->head->index, *narray_element_index);
             }
             // right operator is private
@@ -1868,7 +2505,21 @@ void ast_batch_print_cond(aststmt tree) {
     indent();
 }
 
+/* A new level inside a private condition gets its own copy of the condition, see ast_batch_compute_level.
+ * Returns the level of the condition outside, to be restored when the level ends. */
+static int enter_batch_level(int level) {
+    int outer = cond_level;
+    batch_level_cond[level] = cond_level;
+    if (cond_level > 0) {
+        batch_level_has_stmts[level] = 1;
+        cond_level = level;
+    }
+    return outer;
+}
+
 void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, int *private_selection_index) {
+    int outer;
+    if (!tree) return;
     switch (tree->type) {
     case COMPOUND:
         ast_batch_iter_tree(tree->body, batch_index, statement_index, private_selection_index);
@@ -1883,7 +2534,9 @@ void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, i
         control_sequence_push(*batch_index, batch_stack);
         iteration iter = create_iteration(tree->u.iteration.init, tree->u.iteration.cond, tree->u.iteration.incr);
         batch_condition_push(iter, bcs);
+        outer = enter_batch_level(*batch_index);
         ast_batch_iter_tree(tree->body, batch_index, statement_index, private_selection_index);
+        cond_level = outer;
         control_sequence_pop(batch_stack);
     } break;
     case SELECTION: {
@@ -1891,12 +2544,16 @@ void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, i
         if (tree->u.selection.cond->flag == PUB) {
             (*batch_index)++;
             control_sequence_push(*batch_index, batch_stack);
+            outer = enter_batch_level(*batch_index);
             ast_batch_iter_tree(tree->body, batch_index, statement_index, private_selection_index);
+            cond_level = outer;
             control_sequence_pop(batch_stack);
             if (tree->u.selection.elsebody) {
                 (*batch_index)++;
                 control_sequence_push(*batch_index, batch_stack);
+                outer = enter_batch_level(*batch_index);
                 ast_batch_iter_tree(tree->u.selection.elsebody, batch_index, statement_index, private_selection_index);
+                cond_level = outer;
                 control_sequence_pop(batch_stack);
             }
         }
@@ -1905,6 +2562,9 @@ void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, i
             (*private_selection_index)++;
             (*statement_index)++;
             batch_statement_push(Expression(tree->u.selection.cond), *statement_index, batch_stack->head->index, 1, bss);
+            if (batch_stack->head) batch_level_has_stmts[batch_stack->head->index] = 1;
+            outer = cond_level;
+            cond_level = batch_stack->head->index;
             ast_batch_iter_tree(tree->body, batch_index, statement_index, private_selection_index);
             if (tree->u.selection.elsebody) {
                 (*private_selection_index)++;
@@ -1912,6 +2572,7 @@ void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, i
                 batch_statement_push(Expression(tree->u.selection.cond), *statement_index, batch_stack->head->index, 1, bss);
                 ast_batch_iter_tree(tree->u.selection.elsebody, batch_index, statement_index, private_selection_index);
             }
+            cond_level = outer;
         }
     } break;
     case ITERATION:
@@ -1921,6 +2582,9 @@ void ast_batch_iter_tree(aststmt tree, int *batch_index, int *statement_index, i
         if (tree->u.expr->type == ASS) {
             (*statement_index)++;
             batch_statement_push(tree, *statement_index, batch_stack->head->index, 0, bss);
+            /* This level has lines of its own */
+            if (batch_stack->head)
+                batch_level_has_stmts[batch_stack->head->index] = 1;
         }
         break;
     default:

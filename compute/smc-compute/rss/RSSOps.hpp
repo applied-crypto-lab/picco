@@ -2845,9 +2845,9 @@ inline void ss_convert_operator(T ***result, T ***op, int *index_array, int dim,
                 dim2 = index_array[3 * i + 1] % dim;
                 for (uint s = 0; s < numShares; s++)
                     (*result)[i][s] = op[dim1][dim2][s];
-            } else if (dim == -1) {
+            } else if (dim == -1) { // not used by "="
                 for (uint s = 0; s < numShares; s++)
-                    (*result)[i][s] = op[0][i][s];
+                    (*result)[i][s] = 0;
             } else {
                 for (uint s = 0; s < numShares; s++)
                     (*result)[i][s] = op[0][index_array[3 * i + 1]][s];
@@ -2922,9 +2922,9 @@ inline void ss_convert_operator(T ****result, T ****op, int *index_array, int di
                     dim2 = index_array[3 * i + 1] % dim;
                     for (uint s = 0; s < numShares; s++)
                         (*result)[i][j][s] = op[dim1][dim2][j][s];
-                } else if (dim == -1) {
+                } else if (dim == -1) { // not used by "="
                     for (uint s = 0; s < numShares; s++)
-                        (*result)[i][j][s] = op[0][i][j][s];
+                        (*result)[i][j][s] = 0;
                 } else {
                     for (uint s = 0; s < numShares; s++)
                         (*result)[i][j][s] = op[0][index_array[3 * i + 1]][j][s];

@@ -4146,6 +4146,8 @@ int contains_constant(astexpr e) {
 void set_security_flag_expr(astexpr e, astexpr e1, astexpr e2, int opid){
     //BOP
     if(e2 != NULL && e1 != NULL){
+        if (e1->flag != e2->flag && (e1->flag == PRI ? e1 : e2)->ftype == 1 && (opid == BOP_add || opid == BOP_sub || opid == BOP_mul || opid == BOP_div))
+            e->ftype = 1; // x * n is a float like n * x
         if(e1->flag == PUB && e2->flag == PUB){
             e->flag = PUB;
             e->index = -1;
@@ -4172,7 +4174,8 @@ void set_security_flag_expr(astexpr e, astexpr e1, astexpr e2, int opid){
                         //    if (e2->arraysize->u.str) insert_variable(e2->arraysize->u.str, e2->arraysize->u.str);
                         //}
 
-                        if (e1 && e1->arraysize && e1->arraysize->u.str && e2 && e2->arraysize && e2->arraysize->u.str && atoi(e1->arraysize->u.str) && atoi(e2->arraysize->u.str)) {
+                        // only for whole arrays: A[i] + B[j] is fine for any two sizes
+                        if (e1->arraytype == 1 && e2->arraytype == 1 && e1->arraysize->u.str && e2->arraysize->u.str && atoi(e1->arraysize->u.str) && atoi(e2->arraysize->u.str)) {
                             if (atoi(e1->arraysize->u.str) != atoi(e2->arraysize->u.str))
                                 parse_error(-1, "Array sizes in expression do not match.\n");
                         }
