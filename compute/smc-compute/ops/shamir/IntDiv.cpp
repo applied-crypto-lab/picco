@@ -167,7 +167,7 @@ void doOperation_IntDiv(mpz_t *result, mpz_t *a, mpz_t *b, int k, int size, int 
     int theta = ceil(log2(t));
     // lambda adjusts the resolution of y in the algorithm, reducing error
     // defined in common/shared.h as DIVISION_ACCURACY
-    int lambda = DIVISION_ACCURACY;
+    int lambda = std::min(DIVISION_ACCURACY, k - 1);
     // Set alpha
     mpz_t alpha, const1, const2, inv2;
     mpz_init_set_ui(const1, 1);

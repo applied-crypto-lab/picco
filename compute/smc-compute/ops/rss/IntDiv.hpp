@@ -266,7 +266,7 @@ void doOperation_IntDiv(T **result, T **a, T **b, int bitlength, int size, int t
     int theta = ceil(log2(double(bitlength) / 3.5));
     // lambda adjusts the resolution of y in the algorithm, reducing error
     // defined in common/shared.h as DIVISION_ACCURACY
-    int lambda = DIVISION_ACCURACY;
+    int lambda = std::min(DIVISION_ACCURACY, bitlength);
     // Use T(1) to avoid 32-bit overflow when bitlength >= 32
     T alpha = (T(1) << bitlength);
     uint ring_size = ss->ring_size;

@@ -1236,10 +1236,11 @@ void ss_batch_BOP_int(mpz_t *result, mpz_t *a, mpz_t *b, int resultlen, int alen
         doOperation_LT(result, b, a, blen, alen, resultlen, size, threadID, net, ss);
         ss->modSub(result, 1, result, size);
     } else if (op == "/") {
-        doOperation_IntDiv(result, a, b, resultlen, size, threadID, net, ss);
+        // a public a has no length here (-1)
+        doOperation_IntDiv(result, a, b, std::max(alen < 0 ? resultlen : alen, blen), size, threadID, net, ss);
         // ss_div(a, b, alen, blen, result, resultlen, size, type, threadID);
     } else if (op == "/P") {
-        doOperation_IntDiv_Pub(result, a, b, resultlen, size, threadID, net, ss);
+        doOperation_IntDiv_Pub(result, a, b, std::max(alen, blen), size, threadID, net, ss);
     } else if (op == "=") {
         ss_set(a, result, alen, resultlen, size, type, threadID, net, ss);
     } else if (op == ">>") {
