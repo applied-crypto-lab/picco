@@ -181,13 +181,9 @@ void Rss_Input_edaBit(T ***result, T *input, std::vector<int> input_parties, uin
             // Original condition from Input_p_star: generate if s != T_star AND p_star NOT in T_map_mpc[s]
             bool call_prg = (s != (uint)T_star_index) && !p_star_in_T;
             if (call_prg) {
-                // For edaBit, arithmetic and bitwise must use the SAME random value
-                // Only generate 'size' random values, use each for both arithmetic and bitwise
-                ss->prg_getrandom(s, bytes, size, buffer[s]);
-                for (size_t i = 0; i < size; i++) {
-                    // Use the same random value for both arithmetic and bitwise
-                    memcpy(&result[p_star_index][i][s], buffer[s] + i * bytes, bytes);           // arithmetic
-                    memcpy(&result[p_star_index][size + i][s], buffer[s] + i * bytes, bytes);   // bitwise (same!)
+                ss->prg_getrandom(s, bytes, total_size, buffer[s]);
+                for (size_t i = 0; i < total_size; i++) {
+                    memcpy(&result[p_star_index][i][s], buffer[s] + i * bytes, bytes);
                 }
             }
         }
