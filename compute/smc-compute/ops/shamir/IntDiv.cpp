@@ -93,6 +93,10 @@ void doOperation_IntDiv_Pub(mpz_t *result, mpz_t *a, mpz_t *b, int k, int size, 
     ss->modMul(sign, sign, temp, size);
     /***************************************************/
     for (int i = 0; i < size; i++) {
+        if (b_tmp[i] > pow(2, k - 1)) {
+            b_tmp[i] = 1;
+            mpz_set_ui(a_tmp[i], 0);
+        }
         mpz_set_si(denom[i], b_tmp[i]);
         mpz_div_ui(temp[i], constk, b_tmp[i]);
     }
@@ -101,6 +105,11 @@ void doOperation_IntDiv_Pub(mpz_t *result, mpz_t *a, mpz_t *b, int k, int size, 
     doOperation_TruncPr(result, temp, 2 * k + lambda, k + lambda, size, threadID, net, ss);
 
     ss->copy(result, c, size);
+    ss->modMul(temp, c, denom, size);
+    ss->modSub(temp, temp, a_tmp, size);
+    ss->modSub(temp, temp, const1, size);
+    doOperation_LTZ(lt, temp, k, size, threadID, net, ss);
+    ss->modAdd(c, c, lt, size);
     ss->modMul(temp, c, denom, size);
     ss->modSub(temp, temp, a_tmp, size);
     ss->modSub(temp, temp, const1, size);
