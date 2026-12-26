@@ -22,8 +22,8 @@
 
 void doOperation_EQZ(mpz_t *shares, mpz_t *result, int K, int size, int threadID, NodeNetwork net,  SecretShare *ss) {
     int peers = ss->getPeers();
-    int m = ceil(log2(K));
-    int m_idx = ss->getCoefIndex(K);
+    int m = ceil(log2(K + 1));
+    int m_idx = ss->getCoefIndex(K + 1);
 
     // printf("K = %i, m = %i, m_idx = %i\n", K, m, m_idx);
     mpz_t *r_pp = (mpz_t *)malloc(sizeof(mpz_t) * size);
