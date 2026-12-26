@@ -555,5 +555,9 @@ void doOperation_PrivIndex_Write_2d(mpz_t *index, mpz_t **array, mpz_t *values, 
 
     doOperation_PrivIndex_Write(index, array_tmp, values, dim1 * dim2, size, out_cond, priv_cond, counter, threadID, 0, nodeNet, ss);
 
+    for (int i = 0; i < dim1; i++)
+        for (int j = 0; j < dim2; j++)
+            mpz_set(array[i][j], array_tmp[i * dim2 + j]);
+
     ss_batch_free_operator(&array_tmp, dim1 * dim2);
 }
