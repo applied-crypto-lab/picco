@@ -2249,17 +2249,24 @@ void SMC_Utils::smc_shr(priv_int *a, int *b, int alen, int blen, priv_int *resul
 // Inputs:  a[numShares] - secret-shared integer to shift, b[numShares] - secret-shared shift amount
 // Output:  result[numShares] - secret-shared left shift result
 void SMC_Utils::smc_shl(priv_int a, priv_int b, priv_int result, int alen, int blen, int resultlen, std::string type, int threadID) {
-    if (blen == -1) {           // b is public, but stored in an priv_int
-        ss->modPow2(result, b);
-        ss->modMul(result, a, result);
-    } else {
-        doOperation_Pow2(MPZ_CAST(result), MPZ_CAST(b), blen, 1, threadID, net, ss);
+    priv_int pow; // not in result, which can be the same variable as a
 #if __RSS__
-        Mult_Single(result, result, a, threadID, net, ss);
+    ss_init(pow, ss->getNumShares());
 #else
-        Mult(MPZ_CAST(result), MPZ_CAST(result), MPZ_CAST(a), 1, threadID, net, ss);
+    ss_init(pow);
+#endif
+    if (blen == -1) {           // b is public, but stored in an priv_int
+        ss->modPow2(pow, b);
+        ss->modMul(result, a, pow);
+    } else {
+        doOperation_Pow2(MPZ_CAST(pow), MPZ_CAST(b), blen, 1, threadID, net, ss);
+#if __RSS__
+        Mult_Single(result, pow, a, threadID, net, ss);
+#else
+        Mult(MPZ_CAST(result), MPZ_CAST(pow), MPZ_CAST(a), 1, threadID, net, ss);
 #endif
     }
+    ss_clear(pow);
 }
 
 // 2) Single left shift: private int << public int
@@ -2267,8 +2274,15 @@ void SMC_Utils::smc_shl(priv_int a, priv_int b, priv_int result, int alen, int b
 // Inputs:  a[numShares] - secret-shared integer to shift, b - public shift amount
 // Output:  result[numShares] - secret-shared left shift result
 void SMC_Utils::smc_shl(priv_int a, int b, priv_int result, int alen, int blen, int resultlen, std::string type, int threadID) {
-    ss->modPow2(result, b);
-    ss->modMul(result, a, result);
+    priv_int pow; // not in result, which can be the same variable as a
+#if __RSS__
+    ss_init(pow, ss->getNumShares());
+#else
+    ss_init(pow);
+#endif
+    ss->modPow2(pow, b);
+    ss->modMul(result, a, pow);
+    ss_clear(pow);
 }
 
 // 3) Batch left shift: private *int << private *int or public *int
