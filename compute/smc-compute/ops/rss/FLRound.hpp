@@ -269,7 +269,14 @@ void Rss_Mod2MS(T **result, T **A, T **M, T **powM, int L, int size, uint ring_s
         S_bits[i] = new T[numShares];
         memset(S_bits[i], 0, sizeof(T) * numShares);
     }
-    Rss_RandBit(S_bits, size, ring_size, net, ss);
+    uint bytes = (ring_size + 7) >> 3;
+    uint8_t *buffer = new uint8_t[size * bytes];
+    for (uint s = 0; s < numShares; s++) {
+        ss->prg_getrandom(s, bytes, size, buffer);
+        for (int i = 0; i < size; i++)
+            memcpy(&S_bits[i][s], buffer + i * bytes, bytes);
+    }
+    delete[] buffer;
     for (int i = 0; i < size; i++) {
         for (uint s = 0; s < numShares; s++) {
             R1[i][s] += pow2L * S_bits[i][s];
