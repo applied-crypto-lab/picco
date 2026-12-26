@@ -74,6 +74,7 @@ void    get_arraysize(astexpr, str);
 void	compute_modulus_for_declaration(astspec); 
 void 	compute_modulus_for_BOP(astexpr, astexpr, int);
 void 	compute_modulus_for_UOP(astexpr, astexpr);
+void 	compute_modulus_for_private_index(astexpr);
 int     compare_specs(astspec, int);
 astdecl fix_known_typename(astspec s);
 void    store_struct_information(struct_node_stack, astspec);
@@ -479,6 +480,8 @@ postfix_expression:
 		is_priv_int_index_appear = 1;
       if($3->flag == PRI && $1->ftype == 1)
 		is_priv_float_index_appear = 1;  
+      if($3->flag == PRI)
+        compute_modulus_for_private_index($1);
     }
   /* The following 2 rules were added so that calling undeclared functions
    * does not result in "unknown identifier" messages (it was matched by
@@ -4862,6 +4865,30 @@ void compute_modulus_for_BOP(astexpr e1, astexpr e2, int opid){
         parse_error(-1, "Operands of the same type are expected (use casting or change the variable type).\n");
         exit(0);
     }
+}
+
+// The modulus for A[x] with a private x: x needs ceil(log2(number of elements)) bits, and Shamir opens it
+// under a mask that is SECURITY_PARAMETER + nu bits longer. An unknown number of elements counts as 32 bits.
+void compute_modulus_for_private_index(astexpr array){
+    while(array->type == ARRAYIDX)
+        array = array->left;
+    stentry e = (array->type == IDENT) ? symtab_get(stab, array->u.sym, IDNAME) : NULL;
+    long elements = 1;
+    int dims = 0, len = 1;
+    for(astdecl d = (e && e->decl) ? e->decl->decl : NULL; d; d = d->decl){
+        if(d->type != DARRAY)
+            continue;
+        astexpr size = d->u.expr;
+        long n = (size && size->type == CONSTVAL && size->u.str) ? atol(size->u.str) : 0;
+        elements *= (n > 0) ? n : 0;
+        dims++;
+    }
+    if(dims > 0 && elements > 0)
+        while((1L << len) < elements)
+            len++;
+    else if(technique_var == SHAMIR_SS)
+        len = 32;
+    modulus = fmax(modulus, len + (technique_var == SHAMIR_SS ? SECURITY_PARAMETER + nu : 0));
 }
 
 // Compute modulus for unary operations (type casts: FL2INT, FL2FL, INT2FL)

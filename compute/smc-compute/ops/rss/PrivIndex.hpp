@@ -819,6 +819,15 @@ void doOperation_PrivIndex_Write(T **index, T **array, T **value, int m, int siz
     // converting the complemented output of AllOr to Z2k
     Rss_B2A(ao_res, ao_res, num_bits, ring_size, nodeNet, ss);
 
+    if (out_cond != NULL || priv_cond != NULL) {
+        T **cond = new T *[num_bits];
+        for (int i = 0; i < size; i++)
+            for (uint t = 0; t < pow_logm; t++)
+                cond[i * pow_logm + t] = (priv_cond == NULL) ? out_cond : priv_cond[(counter == size) ? i : i / (size / counter)];
+        Mult(ao_res, ao_res, cond, num_bits, nodeNet, ss);
+        delete[] cond;
+    }
+
     // [index] + [r]
     for (int i = 0; i < size; i++) {
         for (size_t s = 0; s < numShares; s++) {
