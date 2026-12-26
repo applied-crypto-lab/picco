@@ -281,7 +281,7 @@ RSS<T>::RSS(int _peers, int _threshold, int _ring_size) : peers(_peers), thresho
     key_raw = new uint8_t[KEYSIZE];
     key_seed = new uint8_t[KEYSIZE];
 
-    if (!RAND_bytes(key_raw, KEYSIZE) && !RAND_bytes(key_seed, KEYSIZE)) {
+    if (!RAND_bytes(key_raw, KEYSIZE) || !RAND_bytes(key_seed, KEYSIZE)) {
         fprintf(stderr, "ERROR (rss_setup): key generation, RAND_bytes()\n");
         exit(1);
     }
@@ -567,7 +567,7 @@ void RSS<T>::prg_aes_ni(T *destination, uint8_t *seed, __m128i *key) {
     offline_prg(res, seed, key);
     memset(seed, 0, 16);
     memset(destination, 0, sizeof(T));
-    memcpy(seed, res, sizeof(T));        // cipher becomes new seed or key
+    memcpy(seed, res, 16);               // cipher becomes new seed or key
     memcpy(destination, res, sizeof(T)); // cipher becomes new seed or key
 }
 
