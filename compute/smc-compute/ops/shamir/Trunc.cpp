@@ -83,44 +83,12 @@ void doOperation_Trunc(mpz_t *result, mpz_t *shares, int K, int *M, int size, in
     } else {
         // this is a very rare edge case, where each piece of data in shares1 is shifted by a different number of bits (stored in M)
         // we then do everything sequentially
-        // mpz_t *shares = (mpz_t *)malloc(sizeof(mpz_t) * size);
-        mpz_t const2, power, const2M, constInv2M;
-        // initialization
-        mpz_init(const2M);
-        mpz_init(constInv2M);
-        mpz_init_set_ui(const2, 2);
-        ss->modPow(const2M, const2, power);
-
         for (int i = 0; i < size; i++) {
             if (M[i] >= K) {
                 mpz_set_ui(result[i], 0); // set to zero when the number of bits we are shifting by is greater than K (the bitlength of K)
             } else {
-                mpz_init_set_ui(power, M[i]);
-                ss->modInv(constInv2M, const2M);
-                // initialization
-                // mpz_init_set(shares[i], shares1[i]);
-                // start computation
-                doOperation_Mod2M((mpz_t *)&result[i], (mpz_t *)&shares[i], K, M[i], size, threadID, net, ss);
-                if (M[i] > 1) {
-                    doOperation_Mod2M((mpz_t *)&result[i], (mpz_t *)&shares[i], K, M[i], size, threadID, net, ss);
-                } else {
-                    // special case, significantly cheaper than mod2m
-                    doOperation_Mod2((mpz_t *)&result[i], (mpz_t *)&shares[i], K, size, threadID, net, ss);
-                }
-
-                ss->modSub(result[i], shares[i], result[i]);
-                ss->modMul(result[i], result[i], constInv2M);
+                doOperation_Trunc(&result[i], &shares[i], K, M[i], 1, threadID, net, ss);
             }
         }
-
-        // free memory
-        // for (int i = 0; i < size; i++)
-        //     mpz_clear(shares[i]);
-        // free(shares);
-
-        mpz_clear(const2);
-        mpz_clear(power);
-        mpz_clear(const2M);
-        mpz_clear(constInv2M);
     }
 }
