@@ -48,12 +48,9 @@ This produces three executable files:
 
 After the compilation, the programs can be found in the directory `compiler/bin/` (and subsequently can be placed elsewhere). The `picco` executable is the compiler for transforming a user's program written in an extension of C into its secure implementation, while `picco-utility` and `picco-web` are used to facilitate execution of the translated programs.
 
-Once the compiler is ready, it can now be used to compile user programs into corresponding secure computation protocols. Note that because PICCO is a source-to-source compiler, this involves two steps:
+Once the compiler is ready, it can be used to compile user programs with one command, as described in Section 3.
 
-1. transform a high-level user program into a program that implements the corresponding secure computation protocol and
-2. compile the translated program to machine code using a native compiler.
-
-## 2. Translation of User Programs
+## 2. Execution Modes and SMC Config
 
 Sample user programs are available in the `compute/sample-programs` directory (multi-threaded programs may not run with the current version of the compiler). User programs can be compiled and executed using one of the three supported modes:
 
@@ -72,43 +69,43 @@ Regardless of the mode, it is necessary to create an **SMC config** file that pr
 5. `inputs` - the number of parties contributing input to the computation.
 6. `outputs` - the number of parties receiving output from the computation.
 
-The parameters can be placed in any order in the config file, and a sample smc-config file can be found in the `compiler` directory.
+The parameters can be placed in any order in the config file, and a sample smc-config file can be found in the `compute` directory.
 The `inputs` and `outputs` parameters allow a user to run a program with inputs distributed multiple parties and produce multiple outputs with each of them being sent to a distinct output party. It will be assumed that input/output computational parties are numbered sequentially from 1 up until the specified number of parties. For example, if the number of inputs parties is $k$, they are expected to be numbered 1 through $k$. The same entity can take on different roles (e.g., input party 1 can also be output party 2).
 
-**Program compilation.** To compile a user's program into its secure implementation, one needs to execute the following command (assuming the `picco` executable is present in the current directory; otherwise a path to the executable should be specified):
+## 3. Compilation of User Programs
+
+To compile a user program, go to the `compute/` directory and execute one of the following commands, depending on the mode:
 
 ```
-./picco -d|-t|-m <user program> <SMC config> <translated program> <utility config>
+./compile-usr-prog.sh -m <user program> <SMC config>
+./compile-usr-prog.sh -t <user program> <SMC config> [<input file 1> ... <input file M>]
+./compile-usr-prog.sh -d <user program> <SMC config> [<pubkey file 1> ... <pubkey file n>]
 ```
 
-The arguments are as follows:
+Here, `<user program>` is the name of the file with the user program and `<SMC config>` is the name of the config file with the content described above. The input files of the `M` input parties are described in Section 5.2 and the public keys of the `n` computational parties in Section 5.1. They can be left out.
 
-1. the execution mode (`-d` for deployment, `-t` for testing or `-m` for measurement)
-2. `<user program>` is the name of the file corresponding to the user program to be translated;
-3. `<SMC config>` is the name of the config config with the content described above;
-4. `<translated program>` is the name of a file (without an extension) that will store user's translated program (as a C++ program);
-5. `<utility config>` is the name of a file that the compiler generates for storing additional information about the program which will be needed at other stages.
+The command names all files that it produces after the user program. For a program `prog.c`, they are:
 
-The executable takes two files as its input and produces two files as its output.
+1. the executable `build/prog`, which subsequently can be moved;
+2. the **utility config** `prog-config`, which stores additional information about the program and will be needed at other stages;
+3. in the testing mode, if the input files are given, the files `prog-input1-party1`, `prog-input1-party2`, etc. with the input shares, as described in Section 5.2;
+4. in the deployment mode, if the public keys are given, the file `prog-web.json` with the data for the web server, as described in Section 5.3.
 
-## 3. (Native) Compilation of User Programs
+The translated program `prog.cpp` also stays in the `compute/` directory, but it is not needed at other stages.
 
-The next step is to compile the translated user program using a native C++ compiler to an executable. Note that this compilation step needs to be repeated for each computational node if their hardware or computational environment differ.
-
-<!--In order to run a user's translated program in a distributed setting, one needs to compile it using a native C++ compiler to produce a binary executable file, create a runtime config file, and send the executable to each computational party together with the runtime config and a file that stores input shares for that party. These steps are discussed below.-->
-
-To compile the translated program, the program should be placed in the `compute/` directory (as it needs library functions stored in the directory `compute/smc-compute/`). Then execute the following command from the `compute/` directory (that produces a binary executable of the translated program):
+For example, the following command compiles `prog.c` in the testing mode and produces the shares of the input in `input.txt`:
 
 ```
-./compile-usr-prog.sh -d|-t|-m <user program> <utility config>
+./compile-usr-prog.sh -t prog.c smc-config input.txt
 ```
 
-where `-d`, `-t` and `-m` are the compilation mode flags, `<user program>` is the name of the translated program file (without the `.cpp` extension) generated earlier, and `<utility config>` is the name of the utility file generated during translation. The script produces an executable named `<user program>` stored in the `compute/build/` subdirectory (which subsequently can be moved).
+If the `picco` executable is not in `compiler/bin/`, start with `-p <path to picco>`, where `<path to picco>` is the directory with `picco`, `picco-utility` and `picco-web`:
 
-<!--
-Based on the computational mode
-([measurement mode](#measurement-mode-execution), [testing mode](#testing-mode-setup-and-execution) and [deployment mode](#deployment-mode-setup-and-execution)), follow to the links to their respective sections.
--->
+```
+./compile-usr-prog.sh -p <path to picco> -t prog.c smc-config input.txt
+```
+
+Note that the program needs to be compiled for each computational node if their hardware or computational environment differ. In this case, the input files should be given only once, because new random shares are produced each time.
 
 ## 4. Measurement Mode Execution
 
@@ -123,10 +120,10 @@ The values should be listed in the specified order on each line and a line with 
 To start secure computation in measurement mode, each computational party executes the following command (assuming the program resides in the current directory):
 
 ```
-./<user program> <ID> <runtime config>
+./prog <ID> <runtime config>
 ```
 
-where the arguments to the executable `<user program>` are the ID of the computational party `<ID>` between 1 and $n$ and the name of the runtime config file `<runtime config>`.
+where the arguments to the executable `prog` are the ID of the computational party `<ID>` between 1 and $n$ and the name of the runtime config file `<runtime config>`.
 
 ## 5. Testing and Deployment Mode Setup and Execution
 
@@ -145,7 +142,7 @@ Once a computational party creates its key pair, the party needs to distribute t
 
 ### 5.2. Testing Mode Input Entry
 
-Prior to performing secure computation, the input parties must prepare input data (that could be private, public, or both) and distribute them to the computational parties. Assuming that at least one of the inputs is private, an input party needs to call the program `picco-utility` to produce shares of private inputs. The same program is also used to assemble the output of upon completion of secure computation, as described later. 
+Prior to performing secure computation, the input parties must prepare input data (that could be private, public, or both) and distribute them to the computational parties. Assuming that at least one of the inputs is private, the program `picco-utility` is used to produce shares of private inputs, which the compilation command does if it is given the input files. The same program is also used to assemble the output of upon completion of secure computation, as described later. 
 
 Recall from the original PICCO paper that input and output in user programs is handled through built-in I/O functions `smcinput` and `smcoutput`, respectively. Both have the same interface and take as the first argument the name of a variable and as the second argument the ID of an input (output) party from whom the variable will be read (to whom the variable will be written). If the variable is an array, the sizes of each array dimension need to be specified as additional arguments (i.e., the number of arguments depends on the variable type). For instance, if `x` was declared as a two-dimensional array with both dimensions being 10, the program can specify `smcinput(x,1,10,10)` to read shares of 100 elements from input party 1. Note that if an array variable was declared to have a larger number of elements than the number of elements being read from the input, the read values will always be placed in the beginning of the array (or in the beginning of each row for the specified number of rows for two-dimensional arrays).
 
@@ -168,7 +165,13 @@ Thus, the code above will result in a single integer variable (i.e., `x[i][j]`) 
 
   Sample input files are available together with sample programs in the `compute/sample-programs` directory.
 
-- **Generating input shares**. After an input party generates input data in the specified format and saves it in a file of the user's choice, the utility program can be invoked as follows:
+- **Generating input shares**. After an input party generates input data in the specified format and saves it in a file of the user's choice, the shares are produced when the file is given to the compilation command, as described in Section 3. For a program that has already been compiled, the shares of one input party can be produced by executing the following command from the `compute/` directory:
+
+  ```
+  ./compile-usr-prog.sh -I <input party ID> <user program> <input file>
+  ```
+
+  Both commands call the utility program. An input party that only has `picco-utility` and the utility config can call it directly:
 
   ```
   ./picco-utility -I <input party ID> <input filename> <utility config> <shares filename>
@@ -179,8 +182,8 @@ Thus, the code above will result in a single integer variable (i.e., `x[i][j]`) 
   1. a flag that tells the utility program to either generate inputs (`-I`) or assemble outputs (`-O`);
   2. the ID of the input party;
   3. the name of the input file prepared by the input party in the format described above (storing values for both public and private variables input into the computation);
-  4. the name of the file produced during program translation;
-  5. a prefix of output files in which generated input shares will be stored.
+  4. the name of the utility config produced during program compilation;
+  5. a prefix of output files in which generated input shares will be stored. The compilation command uses the prefix `prog-input1-party` for input party 1 of the program `prog.c`.
 
   The utility program will read the input data and utility config and produce the same number of output files with shares as the number of computational parties $N$. The program's output will be stored in files named `<shares filename>ID`, where ID is the identification number for each computational party between 1 and $N$. The values of public variables are copied unmodified from the input file into the shares files, while the values of private variables are secret shared, with each computational party obtaining a single share stored in the corresponding shares file.
 
@@ -215,7 +218,7 @@ This requires three main setup steps:
 
 ##### 1. Generating the Server Data (**-G mode**)
 
-Before running the server, you must generate the required configuration and key files:
+Before running the server, you must generate the file with its data. The compilation command produces it if the public keys are given, as described in Section 3. It can also be generated with the following command:
 
 ```
 ./picco-web -G <utility config> <json input config> <pubkey file 1> ... <pubkey file n>
@@ -224,7 +227,7 @@ Before running the server, you must generate the required configuration and key 
 Arguments:
 
 1. `-G`: This mode is used to generate the required configuration and key files for the web page. These files include settings for variable inputs, display names, and cryptographic keys that the web interface needs.
-2. `<utility config>`: Configuration file from the program translation step.
+2. `<utility config>`: Configuration file from the program compilation step.
 3. `<json input config>`: JSON file name that will include the data for webpage.
 4. `<pubkey file 1> ... <pubkey file n>`: Public keys of the N computational parties. (Number of files depends on the number of parties.)
 

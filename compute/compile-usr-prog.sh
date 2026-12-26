@@ -1,21 +1,37 @@
 #!/bin/bash
 
 print_usage() {
-  printf "Usage: $0 -d|-t|-m <user program> <utility config>\n"
+  printf "Usage: $0 -m <user program> <SMC config>\n"
+  printf "       $0 -t <user program> <SMC config> [<input file 1> ... <input file M>]\n"
+  printf "       $0 -d <user program> <SMC config> [<pubkey file 1> ... <pubkey file n>]\n"
+  printf "       $0 -I <input party ID> <user program> <input file>\n"
+  printf "If picco is not in ../compiler/bin, start with -p <path to picco>.\n"
 }
 #  [-S (Shamir SS)]\n"
 
 mode=""
-while getopts ":tdm" option; do
+flag=""
+bin="../compiler/bin"
+while getopts ":tdmI:p:" option; do
   case $option in
     t)
+      flag="-t"
       mode="-DDEPLOYMENT=ON"   # Previously triggered by -d
       ;;
     d)
+      flag="-d"
       mode="-DDEPLOYMENT=ON"  # New decryption-only mode
       ;;
     m)
+      flag="-m"
       mode="-DDEPLOYMENT=OFF"  # Manual/test mode
+      ;;
+    I)
+      flag="-I"
+      party="$OPTARG"
+      ;;
+    p)
+      bin="$OPTARG"
       ;;
     \?)
       echo "Illegal option: -$OPTARG"
@@ -25,15 +41,38 @@ while getopts ":tdm" option; do
   esac
 done
 
-if test "$#" -ne 3; then
+shift $((OPTIND - 1))
+if test -z "$flag" || test "$#" -lt 2 || [[ "$flag" == -[mI] && "$#" -gt 2 ]]; then
     print_usage
     exit 1
 fi
 
+fname=$(basename "$1" .c)
+config_file="$fname-config"
+
+make_shares() {
+  shares="$fname-input$1-party"
+  # picco-utility also ends with 0 if the program reads nothing from this party
+  "$bin/picco-utility" -I "$1" "$2" "$config_file" "$shares" && test -s "${shares}1" && return
+  echo "Error: no shares of input party $1 from $2"
+  return 1
+}
+
+if test "$flag" = "-I"; then
+    make_shares "$party" "$2"
+    exit
+fi
+
+"$bin/picco" "$flag" "$1" "$2" "$fname" "$config_file" || exit 1
+shift 2
+
+for file in "$@"; do
+    test -f "$file" || { echo "Error: $file does not exist"; exit 1; }
+done
+
 # Parse user_program_config(utility_config)
 bits=""
 technique=""
-config_file="$3"
 
 parse_config() {
   while IFS=: read -r key value; do
@@ -77,7 +116,6 @@ case $technique in
 esac
 
 
-fname="${2%%.*}"
 
 cp ".CMAKE_TEMPLATE" "CMakeLists.txt"
 
@@ -96,5 +134,15 @@ mkdir -p build
 cd build
 
 cmake -Wno-dev -DCMAKE_BUILD_TYPE=Release $mode $bits_flag $technique_flag ..
-make -j8
+make -j8 || exit 1
 cd ..
+
+if test "$flag" = "-t"; then
+    party=1
+    for input in "$@"; do
+        make_shares "$party" "$input" || exit 1
+        party=$((party + 1))
+    done
+elif test "$flag" = "-d" && test "$#" -gt 0; then
+    "$bin/picco-web" -G "$config_file" "$fname-web.json" "$@"
+fi
